@@ -144,10 +144,11 @@ private fun decryptPreviewText(uid: String, chat: Convo): String {
         Crypto.decrypt(uid, chat.lastIv, body, wrapped)
     }.getOrNull() ?: return ""
     val prefix = if (chat.lastSender == uid) "You: " else ""
-    return if (chat.lastKind == "photo") {
-        "${prefix}Photo"
-    } else {
-        prefix + String(plain, Charsets.UTF_8).replace('\n', ' ')
+    return when (chat.lastKind) {
+        "photo" -> "${prefix}Photo"
+        "audio" -> "${prefix}Voice note"
+        "location" -> "${prefix}Check-in location"
+        else -> prefix + String(plain, Charsets.UTF_8).replace('\n', ' ')
     }
 }
 
@@ -271,7 +272,7 @@ private fun StoragePickerScreen(
         Subtitle("Choose how messages are kept for @${me.username}. You can change this anytime in Account.")
         Spacer(Modifier.height(24.dp))
 
-        StorageMode.values().forEach { mode ->
+        StorageMode.entries.forEach { mode ->
             val active = mode == selected
             Column(
                 Modifier
@@ -324,6 +325,8 @@ private fun StoragePickerScreen(
 @Composable
 fun HomeScreen(auth: FirebaseAuth, user: FirebaseUser, onSignedOut: () -> Unit) {
     val context = LocalContext.current
+    LaunchedEffect(Unit) { ThemeStore.load(context) }
+
     var me by remember { mutableStateOf<Me?>(null) }
     var needsName by remember { mutableStateOf(false) }
     var needsStoragePick by remember { mutableStateOf(false) }
@@ -723,6 +726,7 @@ private fun AccountScreen(
     onSignedOut: () -> Unit
 ) {
     val context = LocalContext.current
+    var activeTheme by remember { mutableStateOf(ThemeStore.current) }
     var storageMode by remember { mutableStateOf(LocalStore.mode(context, me.uid)) }
     var clearedNote by remember { mutableStateOf("") }
     var editingName by remember { mutableStateOf(false) }
@@ -867,6 +871,38 @@ private fun AccountScreen(
         }
 
         Spacer(Modifier.height(20.dp))
+        Text("Theme", color = Grey, fontSize = 14.sp)
+        Spacer(Modifier.height(8.dp))
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            ThemePreset.entries.forEach { preset ->
+                val selected = preset == activeTheme
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (selected) preset.accent else Card)
+                        .tap {
+                            ThemeStore.select(context, preset)
+                            activeTheme = preset
+                        }
+                        .padding(vertical = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        preset.title.substringBefore(" "),
+                        color = if (selected) Black else Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(20.dp))
         Text("Message Storage", color = Grey, fontSize = 14.sp)
         Spacer(Modifier.height(8.dp))
         Row(
@@ -876,7 +912,7 @@ private fun AccountScreen(
                 .background(Card)
                 .padding(3.dp)
         ) {
-            StorageMode.values().forEach { mode ->
+            StorageMode.entries.forEach { mode ->
                 val on = mode == storageMode
                 Box(
                     Modifier
