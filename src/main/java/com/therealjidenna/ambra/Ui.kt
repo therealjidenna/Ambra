@@ -1,20 +1,20 @@
 package com.therealjidenna.ambra
 
+import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -22,110 +22,167 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
+enum class ThemePreset(
+    val title: String,
+    val accent: Color,
+    val card: Color,
+    val segment: Color
+) {
+    AMBRA_GOLD("Ambra Gold", Color(0xFFFFD60A), Color(0xFF1C1C1E), Color(0xFF2C2C2E)),
+    EMERALD("Emerald", Color(0xFF30D158), Color(0xFF14211A), Color(0xFF1E3328)),
+    COBALT("Cobalt", Color(0xFF0A84FF), Color(0xFF141C26), Color(0xFF1E2B3A)),
+    CRIMSON("Crimson", Color(0xFFFF453A), Color(0xFF241618), Color(0xFF362023))
+}
+
 val Black = Color(0xFF000000)
-val Card = Color(0xFF1C1C1E)
-val Segment = Color(0xFF2C2C2E)
-val Yellow = Color(0xFFFFD60A)
 val Grey = Color(0xFF8E8E93)
 val Red = Color(0xFFFF453A)
 
-@Composable
-fun Modifier.tap(enabled: Boolean = true, onClick: () -> Unit): Modifier =
-    clickable(
-        interactionSource = remember { MutableInteractionSource() },
-        indication = null,
-        enabled = enabled,
-        onClick = onClick
-    )
+var Card by mutableStateOf(ThemePreset.AMBRA_GOLD.card)
+var Segment by mutableStateOf(ThemePreset.AMBRA_GOLD.segment)
+var Yellow by mutableStateOf(ThemePreset.AMBRA_GOLD.accent)
+
+object ThemeStore {
+    private const val PREFS = "ambra_theme_prefs"
+    private const val KEY = "active_theme"
+
+    var current by mutableStateOf(ThemePreset.AMBRA_GOLD)
+        private set
+
+    fun load(context: Context): ThemePreset {
+        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, null)
+        val preset = ThemePreset.entries.firstOrNull { it.name == raw } ?: ThemePreset.AMBRA_GOLD
+        applyPreset(preset)
+        return preset
+    }
+
+    fun select(context: Context, preset: ThemePreset) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, preset.name).apply()
+        applyPreset(preset)
+    }
+
+    private fun applyPreset(preset: ThemePreset) {
+        current = preset
+        Yellow = preset.accent
+        Card = preset.card
+        Segment = preset.segment
+    }
+}
+
+fun Modifier.tap(onClick: () -> Unit): Modifier = clickable(
+    interactionSource = remember { MutableInteractionSource() },
+    indication = null,
+    onClick = onClick
+)
 
 @Composable
 fun Title(text: String) {
-    Text(text, color = Color.White, fontSize = 34.sp, fontWeight = FontWeight.Bold)
+    Text(
+        text = text,
+        color = Color.White,
+        fontSize = 30.sp,
+        fontWeight = FontWeight.Bold
+    )
 }
 
 @Composable
 fun Subtitle(text: String) {
-    Text(text, color = Grey, fontSize = 17.sp)
+    if (text.isNotEmpty()) {
+        Text(
+            text = text,
+            color = Grey,
+            fontSize = 15.sp
+        )
+    }
 }
 
 @Composable
 fun Group(content: @Composable ColumnScope.() -> Unit) {
     Column(
-        Modifier
+        modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(Card),
+            .clip(RoundedCornerShape(12.dp))
+            .background(Card)
+            .padding(horizontal = 4.dp, vertical = 2.dp),
         content = content
-    )
-}
-
-@Composable
-fun Line() {
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .padding(start = 16.dp)
-            .height(1.dp)
-            .background(Segment)
     )
 }
 
 @Composable
 fun Field(
     value: String,
-    onChange: (String) -> Unit,
+    onValueChange: (String) -> Unit,
     placeholder: String,
-    keyboard: KeyboardType = KeyboardType.Text,
-    hidden: Boolean = false
+    keyboardType: KeyboardType = KeyboardType.Text,
+    secret: Boolean = false
 ) {
-    BasicTextField(
+    TextField(
         value = value,
-        onValueChange = onChange,
+        onValueChange = onValueChange,
+        placeholder = { Text(placeholder, color = Grey) },
         singleLine = true,
-        textStyle = TextStyle(color = Color.White, fontSize = 17.sp),
-        cursorBrush = SolidColor(Yellow),
-        keyboardOptions = KeyboardOptions(keyboardType = keyboard),
-        visualTransformation = if (hidden) PasswordVisualTransformation() else VisualTransformation.None,
-        modifier = Modifier.fillMaxWidth(),
-        decorationBox = { input ->
-            Box(Modifier.padding(16.dp)) {
-                if (value.isEmpty()) Text(placeholder, color = Grey, fontSize = 17.sp)
-                input()
-            }
-        }
+        visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
+        keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+        colors = TextFieldDefaults.colors(
+            focusedTextColor = Color.White,
+            unfocusedTextColor = Color.White,
+            cursorColor = Yellow,
+            focusedContainerColor = Color.Transparent,
+            unfocusedContainerColor = Color.Transparent,
+            focusedIndicatorColor = Color.Transparent,
+            unfocusedIndicatorColor = Color.Transparent
+        ),
+        modifier = Modifier.fillMaxWidth()
     )
 }
 
 @Composable
 fun ErrorText(text: String) {
     if (text.isNotEmpty()) {
-        Text(text, color = Red, fontSize = 14.sp, modifier = Modifier.padding(start = 4.dp, top = 10.dp))
+        Spacer(Modifier.height(8.dp))
+        Text(text = text, color = Red, fontSize = 14.sp)
     }
 }
 
 @Composable
 fun PrimaryButton(text: String, enabled: Boolean, onClick: () -> Unit) {
     Box(
-        Modifier
+        modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(Yellow)
-            .tap(enabled, onClick)
-            .padding(vertical = 16.dp),
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (enabled) Yellow else Segment)
+            .then(if (enabled) Modifier.tap(onClick) else Modifier)
+            .padding(vertical = 14.dp),
         contentAlignment = Alignment.Center
     ) {
-        Text(text, color = Black, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+        Text(
+            text = text,
+            color = if (enabled) Black else Grey,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.SemiBold
+        )
     }
 }
 
 @Composable
 fun LinkButton(text: String, color: Color = Yellow, onClick: () -> Unit) {
     Text(
-        text,
+        text = text,
         color = color,
-        fontSize = 17.sp,
+        fontSize = 15.sp,
+        fontWeight = FontWeight.Medium,
         modifier = Modifier
-            .tap(onClick = onClick)
-            .padding(vertical = 10.dp)
+            .tap(onClick)
+            .padding(vertical = 6.dp)
+    )
+}
+
+@Composable
+fun Line() {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(1.dp)
+            .background(Segment)
     )
 }
