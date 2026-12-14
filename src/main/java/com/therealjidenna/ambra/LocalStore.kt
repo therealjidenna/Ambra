@@ -1,7 +1,6 @@
 package com.therealjidenna.ambra
 
 import android.content.Context
-import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -21,6 +20,10 @@ class StoredMessage(
 
 object LocalStore {
     private const val PREFS = "ambra_storage_prefs"
+
+    fun hasPickedMode(context: Context, uid: String): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .contains("mode_$uid")
 
     fun mode(context: Context, uid: String): StorageMode {
         val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
