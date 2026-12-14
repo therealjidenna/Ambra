@@ -1,11 +1,13 @@
 package com.therealjidenna.ambra
 
+import android.util.Base64
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
@@ -18,6 +20,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.google.android.gms.tasks.Task
@@ -33,6 +36,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -52,7 +58,14 @@ data class Convo(
     val admin: String,
     val members: List<String>,
     val names: Map<String, String>,
-    val usernames: Map<String, String>
+    val usernames: Map<String, String>,
+    val updatedAtMillis: Long = 0L,
+    val lastSender: String = "",
+    val lastKind: String = "",
+    val lastIv: String = "",
+    val lastBody: String = "",
+    val lastKeys: Map<String, String> = emptyMap(),
+    val lastReadMillis: Map<String, Long> = emptyMap()
 ) {
     fun other(myUid: String): String = members.firstOrNull { it != myUid }.orEmpty()
 
@@ -76,6 +89,19 @@ suspend fun <T> Task<T>.await(): T = suspendCancellableCoroutine { cont ->
 private fun textMap(value: Any?): Map<String, String> =
     (value as? Map<*, *>).orEmpty().entries.associate { it.key.toString() to it.value.toString() }
 
+private fun longMap(value: Any?): Map<String, Long> =
+    (value as? Map<*, *>).orEmpty().entries.mapNotNull { (k, v) ->
+        val key = k?.toString() ?: return@mapNotNull null
+        val millis = when (v) {
+            is com.google.firebase.Timestamp -> v.toDate().time
+            is Long -> v
+            is Double -> v.toLong()
+            is Number -> v.toLong()
+            else -> null
+        } ?: return@mapNotNull null
+        key to millis
+    }.toMap()
+
 fun convoFrom(doc: DocumentSnapshot) = Convo(
     id = doc.id,
     group = doc.getBoolean("isGroup") == true,
@@ -83,8 +109,42 @@ fun convoFrom(doc: DocumentSnapshot) = Convo(
     admin = doc.getString("admin").orEmpty(),
     members = (doc.get("members") as? List<*>).orEmpty().map { it.toString() },
     names = textMap(doc.get("names")),
-    usernames = textMap(doc.get("usernames"))
+    usernames = textMap(doc.get("usernames")),
+    updatedAtMillis = doc.getTimestamp("updatedAt")?.toDate()?.time ?: 0L,
+    lastSender = doc.getString("lastSender").orEmpty(),
+    lastKind = doc.getString("lastKind").orEmpty(),
+    lastIv = doc.getString("lastIv").orEmpty(),
+    lastBody = doc.getString("lastBody").orEmpty(),
+    lastKeys = textMap(doc.get("lastKeys")),
+    lastReadMillis = longMap(doc.get("lastRead"))
 )
+
+private fun formatPreviewTime(millis: Long): String {
+    if (millis <= 0L) return ""
+    val now = System.currentTimeMillis()
+    val diff = (now - millis).coerceAtLeast(0L)
+    return when {
+        diff < 60_000L -> "Now"
+        diff < 24 * 60 * 60_000L -> SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(millis))
+        diff < 7 * 24 * 60 * 60_000L -> SimpleDateFormat("EEE", Locale.getDefault()).format(Date(millis))
+        else -> SimpleDateFormat("MMM d", Locale.getDefault()).format(Date(millis))
+    }
+}
+
+private fun decryptPreviewText(uid: String, chat: Convo): String {
+    if (chat.lastBody.isEmpty() || chat.lastIv.isEmpty()) return ""
+    val wrapped = chat.lastKeys[uid] ?: return ""
+    val plain = runCatching {
+        val body = Base64.decode(chat.lastBody, Base64.NO_WRAP)
+        Crypto.decrypt(uid, chat.lastIv, body, wrapped)
+    }.getOrNull() ?: return ""
+    val prefix = if (chat.lastSender == uid) "You: " else ""
+    return if (chat.lastKind == "photo") {
+        "${prefix}Photo"
+    } else {
+        prefix + String(plain, Charsets.UTF_8).replace('\n', ' ')
+    }
+}
 
 /** Finds someone by exact username. Returns null if nobody has it. */
 suspend fun findPerson(text: String): Person? {
@@ -104,7 +164,7 @@ fun leaveGroup(chat: Convo, myUid: String): Task<Void> {
     return db().collection("chats").document(chat.id).update(changes)
 }
 
-/* ---------- Username ---------- */
+/* ---------- Username & Onboarding Storage ---------- */
 
 /** Reserves the username for this account and publishes its public key. */
 private suspend fun claim(user: FirebaseUser, username: String): Me {
@@ -188,9 +248,80 @@ private fun UsernameScreen(
 }
 
 @Composable
+private fun StoragePickerScreen(
+    me: Me,
+    onDone: (StorageMode) -> Unit
+) {
+    val context = LocalContext.current
+    var selected by remember { mutableStateOf(LocalStore.mode(context, me.uid)) }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp)
+    ) {
+        Spacer(Modifier.height(40.dp))
+        Title("Where to Store Chats?")
+        Subtitle("Choose how messages are kept for @${me.username}. You can change this anytime in Account.")
+        Spacer(Modifier.height(24.dp))
+
+        StorageMode.values().forEach { mode ->
+            val active = mode == selected
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(if (active) Segment else Card)
+                    .tap { selected = mode }
+                    .padding(16.dp)
+            ) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        if (mode == StorageMode.CLOUD) "Cloud Storage" else "Phone Storage",
+                        color = Color.White,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Box(
+                        Modifier
+                            .size(12.dp)
+                            .clip(CircleShape)
+                            .background(if (active) Yellow else Grey.copy(alpha = 0.35f))
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    if (mode == StorageMode.CLOUD)
+                        "Encrypted chat history stays stored in the cloud so you can access conversations across sessions."
+                    else
+                        "Messages are saved locally on this phone and removed from the server once delivered.",
+                    color = Grey,
+                    fontSize = 14.sp
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+        }
+
+        Spacer(Modifier.height(16.dp))
+        PrimaryButton("Continue", true) {
+            LocalStore.setMode(context, me.uid, selected)
+            onDone(selected)
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
 fun HomeScreen(auth: FirebaseAuth, user: FirebaseUser, onSignedOut: () -> Unit) {
+    val context = LocalContext.current
     var me by remember { mutableStateOf<Me?>(null) }
     var needsName by remember { mutableStateOf(false) }
+    var needsStoragePick by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     var attempt by remember { mutableStateOf(0) }
     var open by remember { mutableStateOf<Convo?>(null) }
@@ -210,7 +341,9 @@ fun HomeScreen(auth: FirebaseAuth, user: FirebaseUser, onSignedOut: () -> Unit) 
                 null
             }
             if (wanted != null) {
-                me = claim(user, wanted)
+                val claimed = claim(user, wanted)
+                me = claimed
+                needsStoragePick = !LocalStore.hasPickedMode(context, user.uid)
             } else {
                 needsName = true
             }
@@ -224,7 +357,14 @@ fun HomeScreen(auth: FirebaseAuth, user: FirebaseUser, onSignedOut: () -> Unit) 
     val current = me
     val openChat = open
     when {
-        current == null && needsName -> UsernameScreen(auth, user, onSignedOut) { me = it }
+        current == null && needsName -> UsernameScreen(auth, user, onSignedOut) { claimed ->
+            me = claimed
+            needsName = false
+            needsStoragePick = !LocalStore.hasPickedMode(context, user.uid)
+        }
+        current != null && needsStoragePick -> StoragePickerScreen(current) {
+            needsStoragePick = false
+        }
         current == null -> Column(
             Modifier.fillMaxSize().padding(20.dp),
             verticalArrangement = Arrangement.Center,
@@ -278,6 +418,7 @@ private fun ChatListScreen(
     var error by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var chats by remember { mutableStateOf(listOf<Convo>()) }
+    var previews by remember { mutableStateOf(mapOf<String, String>()) }
     val scope = rememberCoroutineScope()
 
     DisposableEffect(me.uid) {
@@ -293,6 +434,18 @@ private fun ChatListScreen(
                 }
             }
         onDispose { listener.remove() }
+    }
+
+    LaunchedEffect(chats, me.uid) {
+        val computed = withContext(Dispatchers.Default) {
+            chats.associate { chat ->
+                val text = decryptPreviewText(me.uid, chat)
+                val fallback = if (chat.group) "Group  •  ${chat.members.size} members"
+                else "@${chat.usernames[chat.other(me.uid)].orEmpty()}"
+                chat.id to (if (text.isNotEmpty()) text else fallback)
+            }
+        }
+        previews = computed
     }
 
     fun find() {
@@ -355,19 +508,65 @@ private fun ChatListScreen(
         } else {
             LazyColumn(Modifier.weight(1f)) {
                 items(chats, key = { it.id }) { chat ->
-                    Column(
+                    val lastRead = chat.lastReadMillis[me.uid] ?: 0L
+                    val unread = chat.updatedAtMillis > lastRead &&
+                        chat.lastSender.isNotEmpty() &&
+                        chat.lastSender != me.uid
+                    val previewText = previews[chat.id]
+                        ?: if (chat.group) "Group  •  ${chat.members.size} members"
+                        else "@${chat.usernames[chat.other(me.uid)].orEmpty()}"
+                    val timeText = formatPreviewTime(chat.updatedAtMillis)
+
+                    Row(
                         Modifier
                             .fillMaxWidth()
                             .tap { onOpen(chat) }
-                            .padding(vertical = 12.dp)
+                            .padding(vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(chat.title(me.uid), color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                        Text(
-                            if (chat.group) "Group  •  ${chat.members.size} members"
-                            else "@${chat.usernames[chat.other(me.uid)].orEmpty()}",
-                            color = Grey,
-                            fontSize = 15.sp
-                        )
+                        Column(Modifier.weight(1f)) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    chat.title(me.uid),
+                                    color = Color.White,
+                                    fontSize = 17.sp,
+                                    fontWeight = if (unread) FontWeight.Bold else FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (timeText.isNotEmpty()) {
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        timeText,
+                                        color = if (unread) Yellow else Grey,
+                                        fontSize = 13.sp
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(3.dp))
+                            Text(
+                                previewText,
+                                color = if (unread) Color.White else Grey,
+                                fontSize = 15.sp,
+                                fontWeight = if (unread) FontWeight.Medium else FontWeight.Normal,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (unread) {
+                            Spacer(Modifier.width(10.dp))
+                            Box(
+                                Modifier
+                                    .size(9.dp)
+                                    .clip(CircleShape)
+                                    .background(Yellow)
+                            )
+                        }
                     }
                     Line()
                 }
