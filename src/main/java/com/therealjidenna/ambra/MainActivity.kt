@@ -1,9 +1,6 @@
 package com.therealjidenna.ambra
 
-import android.content.Context
-import android.content.SharedPreferences
 import android.os.Bundle
-import android.util.Base64
 import android.util.Patterns
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -26,7 +23,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -35,13 +31,17 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import java.security.MessageDigest
-import java.security.SecureRandom
-import javax.crypto.SecretKeyFactory
-import javax.crypto.spec.PBEKeySpec
+import com.google.android.gms.tasks.Task
+import com.google.firebase.FirebaseNetworkException
+import com.google.firebase.FirebaseTooManyRequestsException
+import com.google.firebase.auth.*
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.SetOptions
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 private val Black = Color(0xFF000000)
 private val Card = Color(0xFF1C1C1E)
@@ -63,39 +63,55 @@ class MainActivity : ComponentActivity() {
 
 enum class Method(val title: String) { PHONE("Phone"), EMAIL("Email"), PIN("PIN") }
 
-/* ---------- Secure storage of the account on this phone ---------- */
+/* ---------- Accounts (Firebase) ---------- */
 
-private fun hash(secret: String, salt: ByteArray): String {
-    val spec = PBEKeySpec(secret.toCharArray(), salt, 120_000, 256)
-    val bytes = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
-    return Base64.encodeToString(bytes, Base64.NO_WRAP)
+// Firebase signs people in with an email, so phone and username accounts get an internal one.
+private const val PHONE_DOMAIN = "@phone.ambra-fdbd0.firebaseapp.com"
+private const val PIN_DOMAIN = "@pin.ambra-fdbd0.firebaseapp.com"
+
+private fun loginEmail(method: Method, id: String): String = when (method) {
+    Method.EMAIL -> id.trim()
+    Method.PHONE -> id.replace(" ", "") + PHONE_DOMAIN
+    Method.PIN -> id.trim().lowercase() + PIN_DOMAIN
 }
 
-private fun saveAccount(prefs: SharedPreferences, method: Method, name: String, id: String, secret: String) {
-    val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
-    prefs.edit()
-        .putString("method", method.name)
-        .putString("name", name)
-        .putString("id", id)
-        .putString("salt", Base64.encodeToString(salt, Base64.NO_WRAP))
-        .putString("hash", hash(secret, salt))
-        .apply()
+private fun methodOf(user: FirebaseUser): Method {
+    val email = user.email.orEmpty()
+    return when {
+        email.endsWith(PHONE_DOMAIN) -> Method.PHONE
+        email.endsWith(PIN_DOMAIN) -> Method.PIN
+        else -> Method.EMAIL
+    }
 }
 
-private fun checkSecret(prefs: SharedPreferences, secret: String): Boolean {
-    val salt = Base64.decode(prefs.getString("salt", "") ?: "", Base64.NO_WRAP)
-    val saved = prefs.getString("hash", "") ?: ""
-    return MessageDigest.isEqual(hash(secret, salt).toByteArray(), saved.toByteArray())
+private fun shownId(user: FirebaseUser): String =
+    user.email.orEmpty().removeSuffix(PHONE_DOMAIN).removeSuffix(PIN_DOMAIN)
+
+private suspend fun <T> Task<T>.await(): T = suspendCancellableCoroutine { cont ->
+    addOnCompleteListener { task ->
+        if (task.isSuccessful) cont.resume(task.result)
+        else cont.resumeWithException(task.exception ?: Exception("Cancelled"))
+    }
+}
+
+private fun friendly(e: Exception): String = when {
+    e is FirebaseNetworkException -> "No internet connection."
+    e is FirebaseTooManyRequestsException -> "Too many attempts. Wait a while and try again."
+    e is FirebaseAuthUserCollisionException -> "That account already exists. Log in instead."
+    e is FirebaseAuthWeakPasswordException -> "Choose a stronger password or PIN."
+    e is FirebaseAuthInvalidUserException || e is FirebaseAuthInvalidCredentialsException ->
+        "Wrong details. Check them and try again."
+    e is FirebaseAuthException && e.errorCode == "ERROR_OPERATION_NOT_ALLOWED" ->
+        "Email/Password sign-in is not turned on in Firebase."
+    else -> e.localizedMessage ?: "Something went wrong."
 }
 
 /* ---------- Screens ---------- */
 
 @Composable
 fun AmbraApp() {
-    val context = LocalContext.current
-    val prefs = remember { context.getSharedPreferences("account", Context.MODE_PRIVATE) }
-    var hasAccount by remember { mutableStateOf(prefs.contains("hash")) }
-    var unlocked by rememberSaveable { mutableStateOf(false) }
+    val auth = remember { FirebaseAuth.getInstance() }
+    var user by remember { mutableStateOf(auth.currentUser) }
 
     Box(
         Modifier
@@ -103,28 +119,22 @@ fun AmbraApp() {
             .background(Black)
             .safeDrawingPadding()
     ) {
-        when {
-            !hasAccount -> SignUpScreen(prefs) {
-                hasAccount = true
-                unlocked = true
-            }
-            !unlocked -> UnlockScreen(prefs) { unlocked = true }
-            else -> ChatsScreen(
-                name = prefs.getString("name", "") ?: "",
-                id = prefs.getString("id", "") ?: "",
-                onLock = { unlocked = false },
-                onDelete = {
-                    prefs.edit().clear().apply()
-                    unlocked = false
-                    hasAccount = false
-                }
+        val current = user
+        if (current == null) {
+            AuthScreen(auth) { user = auth.currentUser }
+        } else {
+            ChatsScreen(
+                auth = auth,
+                user = current,
+                onSignedOut = { user = null }
             )
         }
     }
 }
 
 @Composable
-private fun SignUpScreen(prefs: SharedPreferences, onDone: () -> Unit) {
+private fun AuthScreen(auth: FirebaseAuth, onDone: () -> Unit) {
+    var creating by rememberSaveable { mutableStateOf(true) }
     var method by rememberSaveable { mutableStateOf(Method.PHONE) }
     var name by rememberSaveable { mutableStateOf("") }
     var id by rememberSaveable { mutableStateOf("") }
@@ -135,20 +145,50 @@ private fun SignUpScreen(prefs: SharedPreferences, onDone: () -> Unit) {
     val scope = rememberCoroutineScope()
     val usesPassword = method == Method.EMAIL
 
+    fun reset() {
+        secret = ""
+        confirm = ""
+        error = ""
+    }
+
     fun problem(): String {
         val value = id.trim()
         return when {
-            name.isBlank() -> "Enter your name."
-            method == Method.PHONE && !value.matches(Regex("\\+?[0-9]{10,15}")) ->
-                "Enter a valid phone number, digits only."
+            creating && name.isBlank() -> "Enter your name."
+            method == Method.PHONE && !value.replace(" ", "").matches(Regex("\\+[0-9]{10,15}")) ->
+                "Start with your country code, e.g. +234."
             method == Method.EMAIL && !Patterns.EMAIL_ADDRESS.matcher(value).matches() ->
                 "Enter a valid email address."
             method == Method.PIN && !value.matches(Regex("[A-Za-z0-9_]{3,20}")) ->
                 "Username: 3 to 20 letters, numbers or _."
-            usesPassword && secret.length < 8 -> "Password needs at least 8 characters."
+            usesPassword && creating && secret.length < 8 -> "Password needs at least 8 characters."
+            usesPassword && secret.isEmpty() -> "Enter your password."
             !usesPassword && !secret.matches(Regex("[0-9]{6}")) -> "PIN must be 6 digits."
-            secret != confirm -> if (usesPassword) "Passwords don't match." else "PINs don't match."
+            creating && secret != confirm ->
+                if (usesPassword) "Passwords don't match." else "PINs don't match."
             else -> ""
+        }
+    }
+
+    fun submit() {
+        error = problem()
+        if (error.isNotEmpty()) return
+        busy = true
+        scope.launch {
+            try {
+                val email = loginEmail(method, id)
+                if (creating) {
+                    val result = auth.createUserWithEmailAndPassword(email, secret).await()
+                    val profile = UserProfileChangeRequest.Builder().setDisplayName(name.trim()).build()
+                    result.user?.updateProfile(profile)?.await()
+                } else {
+                    auth.signInWithEmailAndPassword(email, secret).await()
+                }
+                onDone()
+            } catch (e: Exception) {
+                error = friendly(e)
+                busy = false
+            }
         }
     }
 
@@ -159,28 +199,28 @@ private fun SignUpScreen(prefs: SharedPreferences, onDone: () -> Unit) {
             .padding(horizontal = 20.dp)
     ) {
         Spacer(Modifier.height(40.dp))
-        Title("Create Account")
-        Subtitle("Choose how you want to join Ambra.")
+        Title(if (creating) "Create Account" else "Log In")
+        Subtitle(if (creating) "Choose how you want to join Ambra." else "Welcome back to Ambra.")
         Spacer(Modifier.height(24.dp))
 
         SegmentedControl(method) {
             if (!busy) {
                 method = it
                 id = ""
-                secret = ""
-                confirm = ""
-                error = ""
+                reset()
             }
         }
         Spacer(Modifier.height(20.dp))
 
         Group {
-            Field(name, { name = it }, "Your name")
-            Divider()
+            if (creating) {
+                Field(name, { name = it }, "Your name")
+                Divider()
+            }
             when (method) {
                 Method.PHONE -> Field(id, { id = it }, "Phone number (+234...)", KeyboardType.Phone)
                 Method.EMAIL -> Field(id, { id = it }, "Email address", KeyboardType.Email)
-                Method.PIN -> Field(id, { id = it }, "Pick a username")
+                Method.PIN -> Field(id, { id = it }, if (creating) "Pick a username" else "Username")
             }
         }
         Spacer(Modifier.height(16.dp))
@@ -188,22 +228,25 @@ private fun SignUpScreen(prefs: SharedPreferences, onDone: () -> Unit) {
         val keyboard = if (usesPassword) KeyboardType.Password else KeyboardType.NumberPassword
         Group {
             Field(secret, { secret = it }, if (usesPassword) "Password" else "6-digit PIN", keyboard, true)
-            Divider()
-            Field(confirm, { confirm = it }, if (usesPassword) "Confirm password" else "Confirm PIN", keyboard, true)
+            if (creating) {
+                Divider()
+                Field(confirm, { confirm = it }, if (usesPassword) "Confirm password" else "Confirm PIN", keyboard, true)
+            }
         }
 
         ErrorText(error)
         Spacer(Modifier.height(20.dp))
 
-        PrimaryButton(if (busy) "Creating..." else "Continue", !busy) {
-            error = problem()
-            if (error.isEmpty()) {
-                busy = true
-                scope.launch {
-                    withContext(Dispatchers.Default) {
-                        saveAccount(prefs, method, name.trim(), id.trim(), secret)
-                    }
-                    onDone()
+        PrimaryButton(if (busy) "Please wait..." else "Continue", !busy) { submit() }
+        Spacer(Modifier.height(8.dp))
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            TextButton(
+                if (creating) "Already have an account? Log in" else "New here? Create account",
+                Yellow
+            ) {
+                if (!busy) {
+                    creating = !creating
+                    reset()
                 }
             }
         }
@@ -212,13 +255,55 @@ private fun SignUpScreen(prefs: SharedPreferences, onDone: () -> Unit) {
 }
 
 @Composable
-private fun UnlockScreen(prefs: SharedPreferences, onUnlock: () -> Unit) {
+private fun ChatsScreen(auth: FirebaseAuth, user: FirebaseUser, onSignedOut: () -> Unit) {
+    var deleting by remember { mutableStateOf(false) }
     var secret by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+    var sync by remember { mutableStateOf("Connecting...") }
     val scope = rememberCoroutineScope()
-    val usesPassword = prefs.getString("method", "") == Method.EMAIL.name
-    val label = if (usesPassword) "Password" else "PIN"
+    val method = methodOf(user)
+    val name = user.displayName.orEmpty()
+    val profile = remember(user.uid) {
+        FirebaseFirestore.getInstance().collection("users").document(user.uid)
+    }
+
+    LaunchedEffect(user.uid) {
+        sync = try {
+            val data = mapOf("name" to name, "id" to shownId(user), "method" to method.name)
+            val saved = withTimeoutOrNull(15_000) {
+                profile.set(data, SetOptions.merge()).await()
+                true
+            }
+            if (saved == true) "Profile saved online" else "Waiting for connection"
+        } catch (e: Exception) {
+            "Database error: ${e.localizedMessage}"
+        }
+    }
+
+    fun delete() {
+        if (secret.isEmpty()) {
+            error = "Enter your ${if (method == Method.EMAIL) "password" else "PIN"}."
+            return
+        }
+        busy = true
+        scope.launch {
+            try {
+                val credential = EmailAuthProvider.getCredential(user.email.orEmpty(), secret)
+                user.reauthenticate(credential).await()
+                val removed = withTimeoutOrNull(15_000) {
+                    profile.delete().await()
+                    true
+                }
+                if (removed != true) throw Exception("Could not reach the database. Try again.")
+                user.delete().await()
+                onSignedOut()
+            } catch (e: Exception) {
+                error = friendly(e)
+                busy = false
+            }
+        }
+    }
 
     Column(
         Modifier
@@ -226,52 +311,46 @@ private fun UnlockScreen(prefs: SharedPreferences, onUnlock: () -> Unit) {
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp)
     ) {
-        Spacer(Modifier.height(80.dp))
-        Title("Welcome back")
-        Subtitle(prefs.getString("id", "") ?: "")
-        Spacer(Modifier.height(24.dp))
-        Group {
-            Field(
-                secret, { secret = it }, label,
-                if (usesPassword) KeyboardType.Password else KeyboardType.NumberPassword, true
-            )
-        }
-        ErrorText(error)
-        Spacer(Modifier.height(20.dp))
-        PrimaryButton(if (busy) "Checking..." else "Unlock", !busy) {
-            busy = true
-            scope.launch {
-                val ok = withContext(Dispatchers.Default) { checkSecret(prefs, secret) }
-                busy = false
-                if (ok) onUnlock() else error = "Wrong $label. Try again."
-            }
-        }
-    }
-}
-
-@Composable
-private fun ChatsScreen(name: String, id: String, onLock: () -> Unit, onDelete: () -> Unit) {
-    var confirmDelete by remember { mutableStateOf(false) }
-
-    Column(
-        Modifier
-            .fillMaxSize()
-            .padding(horizontal = 20.dp)
-    ) {
         Spacer(Modifier.height(12.dp))
-        TextButton("Lock", Yellow, onLock)
-        Title("Chats")
-        Subtitle("$name  •  $id")
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .weight(1f),
-            contentAlignment = Alignment.Center
-        ) {
-            Text("No chats yet.\nMessaging comes next.", color = Grey, fontSize = 17.sp, textAlign = TextAlign.Center)
+        TextButton("Log out", Yellow) {
+            auth.signOut()
+            onSignedOut()
         }
-        TextButton(if (confirmDelete) "Tap again to delete" else "Delete account", Red) {
-            if (confirmDelete) onDelete() else confirmDelete = true
+        Title("Chats")
+        Subtitle("$name  •  ${shownId(user)}")
+        Text(sync, color = Grey, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
+        Spacer(Modifier.height(120.dp))
+        Text(
+            "No chats yet.\nMessaging comes next.",
+            color = Grey,
+            fontSize = 17.sp,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Spacer(Modifier.height(120.dp))
+
+        if (deleting) {
+            Group {
+                Field(
+                    secret, { secret = it },
+                    if (method == Method.EMAIL) "Password" else "6-digit PIN",
+                    if (method == Method.EMAIL) KeyboardType.Password else KeyboardType.NumberPassword,
+                    true
+                )
+            }
+            ErrorText(error)
+            TextButton(if (busy) "Deleting..." else "Permanently delete my account", Red) {
+                if (!busy) delete()
+            }
+            TextButton("Cancel", Yellow) {
+                if (!busy) {
+                    deleting = false
+                    secret = ""
+                    error = ""
+                }
+            }
+        } else {
+            TextButton("Delete account", Red) { deleting = true }
         }
         Spacer(Modifier.height(12.dp))
     }
