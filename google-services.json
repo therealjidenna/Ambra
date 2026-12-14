@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "1013342492653",
+    "project_id": "ambra-fdbd0",
+    "storage_bucket": "ambra-fdbd0.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:1013342492653:android:45c83d9d90e1bbe07d39e4",
+        "android_client_info": {
+          "package_name": "com.therealjidenna.ambra"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyB2lLgdDtrcS7rEQb2aaIAkj5hOrh1Kfb8"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
