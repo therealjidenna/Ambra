@@ -125,6 +125,65 @@ private suspend fun claim(user: FirebaseUser, username: String): Me {
 }
 
 @Composable
+private fun UsernameScreen(
+    auth: FirebaseAuth,
+    user: FirebaseUser,
+    onSignedOut: () -> Unit,
+    onClaimed: (Me) -> Unit
+) {
+    var username by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    fun submit() {
+        val wanted = username.trim().removePrefix("@").lowercase()
+        if (!wanted.matches(usernameRule)) {
+            error = "Username: 3 to 20 lowercase letters, numbers or _."
+            return
+        }
+        error = ""
+        busy = true
+        scope.launch {
+            try {
+                val claimed = claim(user, wanted)
+                onClaimed(claimed)
+            } catch (e: UsernameTaken) {
+                error = e.message ?: "That username is taken."
+                busy = false
+            } catch (e: Exception) {
+                error = "Could not save username. ${e.localizedMessage}"
+                busy = false
+            }
+        }
+    }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp)
+    ) {
+        Spacer(Modifier.height(40.dp))
+        Title("Choose a Username")
+        Subtitle("Pick a unique username so friends can find you.")
+        Spacer(Modifier.height(24.dp))
+        Group { Field(username, { username = it }, "Username") }
+        ErrorText(error)
+        Spacer(Modifier.height(20.dp))
+        PrimaryButton(if (busy) "Please wait..." else "Continue", !busy) { submit() }
+        Spacer(Modifier.height(8.dp))
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            LinkButton("Log out") {
+                auth.signOut()
+                onSignedOut()
+            }
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
 fun HomeScreen(auth: FirebaseAuth, user: FirebaseUser, onSignedOut: () -> Unit) {
     var me by remember { mutableStateOf<Me?>(null) }
     var needsName by remember { mutableStateOf(false) }
