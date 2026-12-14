@@ -6,6 +6,7 @@ import android.net.Uri
 import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
@@ -120,6 +121,7 @@ private fun setTyping(chatId: String, uid: String, active: Boolean) {
         .set(mapOf("typing" to mapOf(uid to value)), SetOptions.merge())
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
     val context = LocalContext.current
