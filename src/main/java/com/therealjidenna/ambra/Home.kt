@@ -27,6 +27,7 @@ import com.google.android.gms.tasks.Task
 import com.google.firebase.auth.EmailAuthProvider
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.auth.UserProfileChangeRequest
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
@@ -65,7 +66,8 @@ data class Convo(
     val lastIv: String = "",
     val lastBody: String = "",
     val lastKeys: Map<String, String> = emptyMap(),
-    val lastReadMillis: Map<String, Long> = emptyMap()
+    val lastReadMillis: Map<String, Long> = emptyMap(),
+    val typingMillis: Map<String, Long> = emptyMap()
 ) {
     fun other(myUid: String): String = members.firstOrNull { it != myUid }.orEmpty()
 
@@ -116,7 +118,8 @@ fun convoFrom(doc: DocumentSnapshot) = Convo(
     lastIv = doc.getString("lastIv").orEmpty(),
     lastBody = doc.getString("lastBody").orEmpty(),
     lastKeys = textMap(doc.get("lastKeys")),
-    lastReadMillis = longMap(doc.get("lastRead"))
+    lastReadMillis = longMap(doc.get("lastRead")),
+    typingMillis = longMap(doc.get("typing"))
 )
 
 private fun formatPreviewTime(millis: Long): String {
@@ -394,7 +397,14 @@ fun HomeScreen(auth: FirebaseAuth, user: FirebaseUser, onSignedOut: () -> Unit) 
         }
         showAccount -> {
             BackHandler { showAccount = false }
-            AccountScreen(auth, user, current, onBack = { showAccount = false }, onSignedOut = onSignedOut)
+            AccountScreen(
+                auth = auth,
+                user = user,
+                me = current,
+                onNameUpdated = { updated -> me = updated },
+                onBack = { showAccount = false },
+                onSignedOut = onSignedOut
+            )
         }
         else -> ChatListScreen(
             current,
@@ -688,12 +698,19 @@ private fun AccountScreen(
     auth: FirebaseAuth,
     user: FirebaseUser,
     me: Me,
+    onNameUpdated: (Me) -> Unit,
     onBack: () -> Unit,
     onSignedOut: () -> Unit
 ) {
     val context = LocalContext.current
     var storageMode by remember { mutableStateOf(LocalStore.mode(context, me.uid)) }
     var clearedNote by remember { mutableStateOf("") }
+    var editingName by remember { mutableStateOf(false) }
+    var draftName by remember { mutableStateOf(me.name) }
+    var nameNote by remember { mutableStateOf("") }
+    var savingName by remember { mutableStateOf(false) }
+    var blockedIds by remember { mutableStateOf(listOf<String>()) }
+    var blockedPeople by remember { mutableStateOf(mapOf<String, Person>()) }
     var deleting by remember { mutableStateOf(false) }
     var secret by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
@@ -701,6 +718,68 @@ private fun AccountScreen(
     val scope = rememberCoroutineScope()
     val usesPassword = methodOf(user) == Method.EMAIL
     val label = if (usesPassword) "Password" else "PIN"
+
+    DisposableEffect(me.uid) {
+        val sub = db().collection("users").document(me.uid).collection("blocked")
+            .addSnapshotListener { snap, _ ->
+                blockedIds = snap?.documents?.map { it.id }.orEmpty()
+            }
+        onDispose { sub.remove() }
+    }
+
+    LaunchedEffect(blockedIds) {
+        if (blockedIds.isEmpty()) {
+            blockedPeople = emptyMap()
+            return@LaunchedEffect
+        }
+        val loaded = mutableMapOf<String, Person>()
+        for (uid in blockedIds) {
+            runCatching {
+                val doc = db().collection("users").document(uid).get().await()
+                val uname = doc.getString("username").orEmpty()
+                val disp = doc.getString("name").orEmpty().ifBlank { uname.ifBlank { uid } }
+                loaded[uid] = Person(uid, uname, disp)
+            }
+        }
+        blockedPeople = loaded
+    }
+
+    fun saveName() {
+        val clean = draftName.trim()
+        if (clean.isEmpty()) {
+            nameNote = "Enter your name."
+            return
+        }
+        savingName = true
+        nameNote = ""
+        scope.launch {
+            try {
+                val req = UserProfileChangeRequest.Builder().setDisplayName(clean).build()
+                user.updateProfile(req).await()
+                withTimeout(20_000) {
+                    db().collection("users").document(me.uid)
+                        .set(mapOf("name" to clean), SetOptions.merge()).await()
+                    db().collection("usernames").document(me.username)
+                        .set(mapOf("name" to clean), SetOptions.merge()).await()
+                }
+                onNameUpdated(me.copy(name = clean))
+                editingName = false
+                nameNote = "Name updated."
+            } catch (e: Exception) {
+                nameNote = "Could not update name. ${e.localizedMessage}"
+            }
+            savingName = false
+        }
+    }
+
+    fun unblock(targetUid: String) {
+        scope.launch {
+            runCatching {
+                db().collection("users").document(me.uid)
+                    .collection("blocked").document(targetUid).delete().await()
+            }
+        }
+    }
 
     fun delete() {
         if (secret.isEmpty()) {
@@ -742,7 +821,32 @@ private fun AccountScreen(
         Subtitle("${me.name}  •  @${me.username}")
         Subtitle(shownId(user))
 
-        Spacer(Modifier.height(24.dp))
+        if (editingName) {
+            Spacer(Modifier.height(12.dp))
+            Group { Field(draftName, { if (it.length <= 40) draftName = it }, "Your name") }
+            Row {
+                LinkButton(if (savingName) "Saving..." else "Save name", Yellow) {
+                    if (!savingName) saveName()
+                }
+                Spacer(Modifier.width(20.dp))
+                LinkButton("Cancel", Grey) {
+                    editingName = false
+                    draftName = me.name
+                    nameNote = ""
+                }
+            }
+        } else {
+            LinkButton("Edit name") {
+                draftName = me.name
+                nameNote = ""
+                editingName = true
+            }
+        }
+        if (nameNote.isNotEmpty()) {
+            Text(nameNote, color = Yellow, fontSize = 13.sp)
+        }
+
+        Spacer(Modifier.height(20.dp))
         Text("Message Storage", color = Grey, fontSize = 14.sp)
         Spacer(Modifier.height(8.dp))
         Row(
@@ -787,6 +891,37 @@ private fun AccountScreen(
             }
             if (clearedNote.isNotEmpty()) {
                 Text(clearedNote, color = Yellow, fontSize = 13.sp)
+            }
+        }
+
+        Spacer(Modifier.height(24.dp))
+        Text("Blocked Users", color = Grey, fontSize = 14.sp)
+        Spacer(Modifier.height(6.dp))
+        if (blockedIds.isEmpty()) {
+            Text("No blocked users.", color = Grey, fontSize = 14.sp)
+        } else {
+            blockedIds.forEach { uid ->
+                val person = blockedPeople[uid]
+                val labelText = if (person != null && person.username.isNotEmpty())
+                    "${person.name}  @${person.username}"
+                else
+                    person?.name ?: uid
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        labelText,
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    LinkButton("Unblock", Yellow) { unblock(uid) }
+                }
             }
         }
 
