@@ -1,16 +1,20 @@
 package com.therealjidenna.ambra
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -488,6 +492,9 @@ private fun AccountScreen(
     onBack: () -> Unit,
     onSignedOut: () -> Unit
 ) {
+    val context = LocalContext.current
+    var storageMode by remember { mutableStateOf(LocalStore.mode(context, me.uid)) }
+    var clearedNote by remember { mutableStateOf("") }
     var deleting by remember { mutableStateOf(false) }
     var secret by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
@@ -535,7 +542,56 @@ private fun AccountScreen(
         Title("Account")
         Subtitle("${me.name}  •  @${me.username}")
         Subtitle(shownId(user))
-        Spacer(Modifier.height(32.dp))
+
+        Spacer(Modifier.height(24.dp))
+        Text("Message Storage", color = Grey, fontSize = 14.sp)
+        Spacer(Modifier.height(8.dp))
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(Card)
+                .padding(3.dp)
+        ) {
+            StorageMode.values().forEach { mode ->
+                val on = mode == storageMode
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (on) Yellow else Card)
+                        .tap {
+                            storageMode = mode
+                            LocalStore.setMode(context, me.uid, mode)
+                            clearedNote = ""
+                        }
+                        .padding(vertical = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(mode.title, color = if (on) Black else Color.White, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            if (storageMode == StorageMode.CLOUD)
+                "Cloud: encrypted messages stay saved on the server."
+            else
+                "Phone: messages are saved on this device and removed from the server once delivered.",
+            color = Grey,
+            fontSize = 13.sp
+        )
+        if (storageMode == StorageMode.PHONE) {
+            LinkButton("Clear phone messages", Red) {
+                LocalStore.clearAll(context, me.uid)
+                clearedNote = "Phone messages cleared."
+            }
+            if (clearedNote.isNotEmpty()) {
+                Text(clearedNote, color = Yellow, fontSize = 13.sp)
+            }
+        }
+
+        Spacer(Modifier.height(28.dp))
         LinkButton("Log out") {
             auth.signOut()
             onSignedOut()
@@ -562,5 +618,6 @@ private fun AccountScreen(
         } else {
             LinkButton("Delete account", Red) { deleting = true }
         }
+        Spacer(Modifier.height(24.dp))
     }
 }
