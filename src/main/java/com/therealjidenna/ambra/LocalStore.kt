@@ -15,7 +15,8 @@ class StoredMessage(
     val from: String,
     val atMillis: Long,
     val kind: String,
-    val data: ByteArray
+    val data: ByteArray,
+    val expiresAtMillis: Long = 0L
 )
 
 object LocalStore {
@@ -48,22 +49,36 @@ object LocalStore {
     fun load(context: Context, uid: String, chatId: String): List<StoredMessage> {
         val file = indexFile(context, uid, chatId)
         if (!file.exists()) return emptyList()
+        val now = System.currentTimeMillis()
         return try {
             val array = JSONArray(file.readText())
+            val keptJson = JSONArray()
             val out = mutableListOf<StoredMessage>()
+            var changed = false
             for (i in 0 until array.length()) {
                 val obj = array.getJSONObject(i)
                 val id = obj.getString("id")
+                val exp = obj.optLong("exp", 0L)
+                val bodyFile = File(chatDir(context, uid, chatId), "$id.bin")
+                if (exp in 1..now) {
+                    bodyFile.delete()
+                    changed = true
+                    continue
+                }
+                if (!bodyFile.exists()) {
+                    changed = true
+                    continue
+                }
                 val from = obj.getString("from")
                 val at = obj.optLong("at", 0L)
                 val kind = obj.optString("kind", "text")
                 val iv = obj.getString("iv")
                 val wrappedKey = obj.getString("key")
-                val bodyFile = File(chatDir(context, uid, chatId), "$id.bin")
-                if (!bodyFile.exists()) continue
                 val plain = Crypto.decrypt(uid, iv, bodyFile.readBytes(), wrappedKey) ?: continue
-                out.add(StoredMessage(id, from, at, kind, plain))
+                keptJson.put(obj)
+                out.add(StoredMessage(id, from, at, kind, plain, exp))
             }
+            if (changed) file.writeText(keptJson.toString())
             out.sortedBy { it.atMillis }
         } catch (e: Exception) {
             emptyList()
@@ -71,6 +86,7 @@ object LocalStore {
     }
 
     fun save(context: Context, uid: String, chatId: String, message: StoredMessage) {
+        if (message.expiresAtMillis in 1..System.currentTimeMillis()) return
         val dir = chatDir(context, uid, chatId)
         val bodyFile = File(dir, "${message.id}.bin")
         val index = indexFile(context, uid, chatId)
@@ -79,8 +95,12 @@ object LocalStore {
         } else {
             JSONArray()
         }
+        val nextArray = JSONArray()
         for (i in 0 until existing.length()) {
-            if (existing.getJSONObject(i).optString("id") == message.id) return
+            val item = existing.getJSONObject(i)
+            if (item.optString("id") != message.id) {
+                nextArray.put(item)
+            }
         }
 
         val myPub = Crypto.publicKey(uid)
@@ -95,9 +115,26 @@ object LocalStore {
             put("kind", message.kind)
             put("iv", sealed.iv)
             put("key", wrapped)
+            put("exp", message.expiresAtMillis)
         }
-        existing.put(entry)
-        index.writeText(existing.toString())
+        nextArray.put(entry)
+        index.writeText(nextArray.toString())
+    }
+
+    fun remove(context: Context, uid: String, chatId: String, messageId: String) {
+        val dir = chatDir(context, uid, chatId)
+        File(dir, "$messageId.bin").delete()
+        val index = indexFile(context, uid, chatId)
+        if (!index.exists()) return
+        runCatching {
+            val existing = JSONArray(index.readText())
+            val nextArray = JSONArray()
+            for (i in 0 until existing.length()) {
+                val item = existing.getJSONObject(i)
+                if (item.optString("id") != messageId) nextArray.put(item)
+            }
+            index.writeText(nextArray.toString())
+        }
     }
 
     fun clearAll(context: Context, uid: String) {
