@@ -67,7 +67,8 @@ data class Convo(
     val lastBody: String = "",
     val lastKeys: Map<String, String> = emptyMap(),
     val lastReadMillis: Map<String, Long> = emptyMap(),
-    val typingMillis: Map<String, Long> = emptyMap()
+    val typingMillis: Map<String, Long> = emptyMap(),
+    val disappearSeconds: Long = 0L
 ) {
     fun other(myUid: String): String = members.firstOrNull { it != myUid }.orEmpty()
 
@@ -119,7 +120,8 @@ fun convoFrom(doc: DocumentSnapshot) = Convo(
     lastBody = doc.getString("lastBody").orEmpty(),
     lastKeys = textMap(doc.get("lastKeys")),
     lastReadMillis = longMap(doc.get("lastRead")),
-    typingMillis = longMap(doc.get("typing"))
+    typingMillis = longMap(doc.get("typing")),
+    disappearSeconds = doc.getLong("disappearSeconds") ?: 0L
 )
 
 private fun formatPreviewTime(millis: Long): String {
@@ -330,6 +332,12 @@ fun HomeScreen(auth: FirebaseAuth, user: FirebaseUser, onSignedOut: () -> Unit) 
     var open by remember { mutableStateOf<Convo?>(null) }
     var newGroup by remember { mutableStateOf(false) }
     var showAccount by remember { mutableStateOf(false) }
+    var showBluetooth by remember { mutableStateOf(false) }
+
+    val fallbackMe = remember(user.uid, user.email, user.displayName) {
+        val handle = user.email.orEmpty().substringBefore("@").ifBlank { "user" }
+        Me(user.uid, handle, user.displayName.orEmpty().ifBlank { handle })
+    }
 
     LaunchedEffect(user.uid, attempt) {
         error = ""
@@ -360,6 +368,13 @@ fun HomeScreen(auth: FirebaseAuth, user: FirebaseUser, onSignedOut: () -> Unit) 
     val current = me
     val openChat = open
     when {
+        showBluetooth -> {
+            BackHandler {
+                BluetoothMesh.disconnect()
+                showBluetooth = false
+            }
+            BluetoothScreen(current ?: fallbackMe) { showBluetooth = false }
+        }
         current == null && needsName -> UsernameScreen(auth, user, onSignedOut) { claimed ->
             me = claimed
             needsName = false
@@ -377,6 +392,8 @@ fun HomeScreen(auth: FirebaseAuth, user: FirebaseUser, onSignedOut: () -> Unit) 
                 Text("Connecting...", color = Grey, fontSize = 17.sp)
             } else {
                 ErrorText(error)
+                Spacer(Modifier.height(12.dp))
+                LinkButton("Use Bluetooth (Offline)", Yellow) { showBluetooth = true }
                 LinkButton("Try again") { attempt++ }
                 LinkButton("Log out") {
                     auth.signOut()
@@ -409,6 +426,7 @@ fun HomeScreen(auth: FirebaseAuth, user: FirebaseUser, onSignedOut: () -> Unit) 
         else -> ChatListScreen(
             current,
             onAccount = { showAccount = true },
+            onBluetooth = { showBluetooth = true },
             onNewGroup = { newGroup = true },
             onOpen = { open = it }
         )
@@ -421,6 +439,7 @@ fun HomeScreen(auth: FirebaseAuth, user: FirebaseUser, onSignedOut: () -> Unit) 
 private fun ChatListScreen(
     me: Me,
     onAccount: () -> Unit,
+    onBluetooth: () -> Unit,
     onNewGroup: () -> Unit,
     onOpen: (Convo) -> Unit
 ) {
@@ -497,6 +516,7 @@ private fun ChatListScreen(
         Spacer(Modifier.height(12.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             LinkButton("Account", onClick = onAccount)
+            LinkButton("Bluetooth", onClick = onBluetooth)
             LinkButton("New group", onClick = onNewGroup)
         }
         Title("Chats")
