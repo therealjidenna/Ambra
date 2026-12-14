@@ -88,7 +88,7 @@ suspend fun <T> Task<T>.await(): T = suspendCancellableCoroutine { cont ->
     }
 }
 
-private fun textMap(value: Any?): Map<String, String> =
+fun textMap(value: Any?): Map<String, String> =
     (value as? Map<*, *>).orEmpty().entries.associate { it.key.toString() to it.value.toString() }
 
 private fun longMap(value: Any?): Map<String, Long> =
