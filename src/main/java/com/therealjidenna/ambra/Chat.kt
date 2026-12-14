@@ -105,6 +105,12 @@ private suspend fun publicKeysFor(uids: List<String>): Map<String, String> = wit
     result
 }
 
+private fun markRead(chatId: String, uid: String) {
+    val nowMillis = System.currentTimeMillis()
+    db().collection("chats").document(chatId)
+        .set(mapOf("lastRead" to mapOf(uid to nowMillis)), SetOptions.merge())
+}
+
 @Composable
 fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
     val context = LocalContext.current
@@ -157,6 +163,8 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                     return@launch
                 }
                 val sealed = withContext(Dispatchers.Default) { Crypto.encrypt(jpeg, keys) }
+                val previewPayload = "Photo".toByteArray(Charsets.UTF_8)
+                val previewSealed = withContext(Dispatchers.Default) { Crypto.encrypt(previewPayload, keys) }
                 val chatRef = db().collection("chats").document(chat.id)
                 val msgRef = chatRef.collection("messages").document()
                 val nowMillis = System.currentTimeMillis()
@@ -170,7 +178,13 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                         "members" to recipients,
                         "names" to chat.names + mapOf(me.uid to me.name),
                         "usernames" to chat.usernames + mapOf(me.uid to me.username),
-                        "updatedAt" to FieldValue.serverTimestamp()
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                        "lastSender" to me.uid,
+                        "lastKind" to "photo",
+                        "lastIv" to previewSealed.iv,
+                        "lastBody" to Base64.encodeToString(previewSealed.body, Base64.NO_WRAP),
+                        "lastKeys" to previewSealed.keys,
+                        "lastRead" to mapOf(me.uid to nowMillis)
                     ),
                     SetOptions.merge()
                 )
@@ -211,6 +225,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
     }
 
     LaunchedEffect(Unit) {
+        markRead(start.id, me.uid)
         localMessages = withContext(Dispatchers.IO) {
             LocalStore.load(context, me.uid, start.id).map { stored ->
                 if (stored.kind == "photo") {
@@ -310,6 +325,9 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
         } else {
             decoded
         }
+        if (decoded.isNotEmpty()) {
+            markRead(chat.id, me.uid)
+        }
     }
 
     LaunchedEffect(messages.size) {
@@ -335,6 +353,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                 }
                 val plainBytes = text.toByteArray(Charsets.UTF_8)
                 val sealed = withContext(Dispatchers.Default) { Crypto.encrypt(plainBytes, keys) }
+                val previewSealed = withContext(Dispatchers.Default) { Crypto.encrypt(plainBytes, keys) }
                 val chatRef = db().collection("chats").document(chat.id)
                 val msgRef = chatRef.collection("messages").document()
                 val nowMillis = System.currentTimeMillis()
@@ -348,7 +367,13 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                         "members" to recipients,
                         "names" to chat.names + mapOf(me.uid to me.name),
                         "usernames" to chat.usernames + mapOf(me.uid to me.username),
-                        "updatedAt" to FieldValue.serverTimestamp()
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                        "lastSender" to me.uid,
+                        "lastKind" to "text",
+                        "lastIv" to previewSealed.iv,
+                        "lastBody" to Base64.encodeToString(previewSealed.body, Base64.NO_WRAP),
+                        "lastKeys" to previewSealed.keys,
+                        "lastRead" to mapOf(me.uid to nowMillis)
                     ),
                     SetOptions.merge()
                 )
