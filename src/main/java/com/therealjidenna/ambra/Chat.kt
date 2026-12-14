@@ -42,13 +42,17 @@ import kotlinx.coroutines.withTimeout
 import java.io.ByteArrayOutputStream
 
 private const val MAX_PHOTO_BYTES = 700_000
+private val QUICK_REACTIONS = listOf("👍", "❤️", "😂", "😮", "🔥")
 
 private class Message(
     val id: String,
     val from: String,
     val text: String,
     val photoBytes: ByteArray?,
-    val photo: Bitmap?
+    val photo: Bitmap?,
+    val edited: Boolean = false,
+    val reactions: Map<String, String> = emptyMap(),
+    val expiresAtMillis: Long = 0L
 )
 
 private fun picture(bytes: ByteArray, sample: Int): Bitmap? {
@@ -121,6 +125,12 @@ private fun setTyping(chatId: String, uid: String, active: Boolean) {
         .set(mapOf("typing" to mapOf(uid to value)), SetOptions.merge())
 }
 
+private fun disappearLabel(seconds: Long): String = when (seconds) {
+    86_400L -> "24h"
+    604_800L -> "7d"
+    else -> "Off"
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
@@ -132,6 +142,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
     var localMessages by remember { mutableStateOf(listOf<Message>()) }
     var messages by remember { mutableStateOf(listOf<Message>()) }
     var draft by remember { mutableStateOf("") }
+    var editingMsg by remember { mutableStateOf<Message?>(null) }
     var status by remember { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
     var blocked by remember { mutableStateOf(false) }
@@ -139,16 +150,18 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
     var menuOpen by remember { mutableStateOf(false) }
     var confirmLeave by remember { mutableStateOf(false) }
     var confirmBlock by remember { mutableStateOf(false) }
+    var renamingGroup by remember { mutableStateOf(false) }
+    var newGroupName by remember { mutableStateOf(start.groupName) }
+    var addingMember by remember { mutableStateOf(false) }
+    var addMemberInput by remember { mutableStateOf("") }
     var selectedMsg by remember { mutableStateOf<Message?>(null) }
     var lastTypingPing by remember { mutableStateOf(0L) }
-    val cache = remember { mutableMapOf<String, Message>() }
+    val cache = remember { mutableMapOf<String, Pair<String, Message>>() }
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
 
+    val isAdmin = chat.group && chat.admin == me.uid
     val otherUid = remember(chat) { if (chat.group) "" else chat.other(me.uid) }
-    val otherName = remember(chat, otherUid) {
-        if (otherUid.isEmpty()) "" else chat.names[otherUid] ?: "User"
-    }
     val otherUsername = remember(chat, otherUid) {
         if (otherUid.isEmpty()) "" else chat.usernames[otherUid].orEmpty()
     }
@@ -199,6 +212,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                 val chatRef = db().collection("chats").document(chat.id)
                 val msgRef = chatRef.collection("messages").document()
                 val nowMillis = System.currentTimeMillis()
+                val expMillis = if (chat.disappearSeconds > 0L) nowMillis + chat.disappearSeconds * 1000L else 0L
                 val batch = db().batch()
                 batch.set(
                     chatRef,
@@ -220,24 +234,23 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                     ),
                     SetOptions.merge()
                 )
-                batch.set(
-                    msgRef,
-                    mapOf(
-                        "from" to me.uid,
-                        "kind" to "photo",
-                        "iv" to sealed.iv,
-                        "body" to Base64.encodeToString(sealed.body, Base64.NO_WRAP),
-                        "keys" to sealed.keys,
-                        "at" to FieldValue.serverTimestamp()
-                    )
+                val msgPayload = mutableMapOf<String, Any>(
+                    "from" to me.uid,
+                    "kind" to "photo",
+                    "iv" to sealed.iv,
+                    "body" to Base64.encodeToString(sealed.body, Base64.NO_WRAP),
+                    "keys" to sealed.keys,
+                    "at" to FieldValue.serverTimestamp()
                 )
+                if (expMillis > 0L) msgPayload["expiresAtMillis"] = expMillis
+                batch.set(msgRef, msgPayload)
                 withTimeout(20_000) { batch.commit().await() }
                 if (storageMode == StorageMode.PHONE) {
                     LocalStore.save(
                         context,
                         me.uid,
                         chat.id,
-                        StoredMessage(msgRef.id, me.uid, nowMillis, "photo", jpeg)
+                        StoredMessage(msgRef.id, me.uid, nowMillis, "photo", jpeg, expMillis)
                     )
                     val preview = withContext(Dispatchers.Default) { picture(jpeg, 2) }
                     val localMsg = Message(
@@ -245,7 +258,8 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                         me.uid,
                         if (preview == null) "Photo could not open." else "",
                         jpeg,
-                        preview
+                        preview,
+                        expiresAtMillis = expMillis
                     )
                     localMessages = (localMessages + localMsg).distinctBy { it.id }
                 }
@@ -267,10 +281,18 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                         stored.from,
                         if (preview == null) "Photo could not open." else "",
                         stored.data,
-                        preview
+                        preview,
+                        expiresAtMillis = stored.expiresAtMillis
                     )
                 } else {
-                    Message(stored.id, stored.from, String(stored.data, Charsets.UTF_8), null, null)
+                    Message(
+                        stored.id,
+                        stored.from,
+                        String(stored.data, Charsets.UTF_8),
+                        null,
+                        null,
+                        expiresAtMillis = stored.expiresAtMillis
+                    )
                 }
             }
         }
@@ -310,9 +332,17 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
     }
 
     LaunchedEffect(documents, storageMode) {
+        val now = System.currentTimeMillis()
         val presentIds = documents.map { it.id }.toSet()
         val decoded = withContext(Dispatchers.Default) {
             documents.mapNotNull { doc ->
+                val expMillis = doc.getLong("expiresAtMillis") ?: 0L
+                if (expMillis in 1..now) {
+                    cache.remove(doc.id)
+                    LocalStore.remove(context, me.uid, chat.id, doc.id)
+                    runCatching { doc.reference.delete().await() }
+                    return@mapNotNull null
+                }
                 val from = doc.getString("from").orEmpty()
                 val kind = doc.getString("kind") ?: "text"
                 val iv = doc.getString("iv").orEmpty()
@@ -323,25 +353,32 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                     cache.remove(doc.id)
                     return@mapNotNull null
                 }
-                cache[doc.id]?.let { return@mapNotNull it }
+                val edited = doc.getBoolean("edited") == true
+                val reactions = textMap(doc.get("reactions"))
+                val fingerprint = "$iv|$edited|$reactions"
+                val cached = cache[doc.id]
+                if (cached != null && cached.first == fingerprint) {
+                    return@mapNotNull cached.second
+                }
+
                 val body = Base64.decode(bodyText, Base64.NO_WRAP)
                 val plain = Crypto.decrypt(me.uid, iv, body, myKey)
-                val atMillis = doc.getTimestamp("at")?.toDate()?.time ?: System.currentTimeMillis()
+                val atMillis = doc.getTimestamp("at")?.toDate()?.time ?: now
                 val msg = if (plain == null) {
-                    Message(doc.id, from, "Can't read this message on this phone.", null, null)
+                    Message(doc.id, from, "Can't read this message on this phone.", null, null, edited, reactions, expMillis)
                 } else if (kind == "photo") {
                     if (storageMode == StorageMode.PHONE) {
-                        LocalStore.save(context, me.uid, chat.id, StoredMessage(doc.id, from, atMillis, "photo", plain))
+                        LocalStore.save(context, me.uid, chat.id, StoredMessage(doc.id, from, atMillis, "photo", plain, expMillis))
                     }
                     val preview = picture(plain, 2)
-                    Message(doc.id, from, if (preview == null) "Photo could not open." else "", plain, preview)
+                    Message(doc.id, from, if (preview == null) "Photo could not open." else "", plain, preview, edited, reactions, expMillis)
                 } else {
                     if (storageMode == StorageMode.PHONE) {
-                        LocalStore.save(context, me.uid, chat.id, StoredMessage(doc.id, from, atMillis, "text", plain))
+                        LocalStore.save(context, me.uid, chat.id, StoredMessage(doc.id, from, atMillis, "text", plain, expMillis))
                     }
-                    Message(doc.id, from, String(plain, Charsets.UTF_8), null, null)
+                    Message(doc.id, from, String(plain, Charsets.UTF_8), null, null, edited, reactions, expMillis)
                 }
-                cache[doc.id] = msg
+                cache[doc.id] = fingerprint to msg
 
                 if (storageMode == StorageMode.PHONE && plain != null) {
                     val remainingKeys = keys.keys - me.uid
@@ -354,13 +391,14 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                 msg
             }
         }
+        val activeLocal = localMessages.filter { it.expiresAtMillis == 0L || it.expiresAtMillis > now }
         messages = if (storageMode == StorageMode.PHONE) {
             val byId = LinkedHashMap<String, Message>()
-            for (m in localMessages) byId[m.id] = m
+            for (m in activeLocal) byId[m.id] = m
             for (m in decoded) byId[m.id] = m
             byId.values.toList()
         } else {
-            val keptLocal = localMessages.filter { it.id !in presentIds }
+            val keptLocal = activeLocal.filter { it.id !in presentIds }
             val byId = LinkedHashMap<String, Message>()
             for (m in keptLocal) byId[m.id] = m
             for (m in decoded) byId[m.id] = m
@@ -380,6 +418,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
     fun send() {
         val text = draft.trim()
         if (text.isEmpty() || sending || blocked || !memberOfChat) return
+        val targetEdit = editingMsg
         sending = true
         status = ""
         scope.launch {
@@ -394,10 +433,44 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                 }
                 val plainBytes = text.toByteArray(Charsets.UTF_8)
                 val sealed = withContext(Dispatchers.Default) { Crypto.encrypt(plainBytes, keys) }
-                val previewSealed = withContext(Dispatchers.Default) { Crypto.encrypt(plainBytes, keys) }
                 val chatRef = db().collection("chats").document(chat.id)
-                val msgRef = chatRef.collection("messages").document()
                 val nowMillis = System.currentTimeMillis()
+
+                if (targetEdit != null) {
+                    val msgRef = chatRef.collection("messages").document(targetEdit.id)
+                    withTimeout(20_000) {
+                        msgRef.update(
+                            mapOf(
+                                "iv" to sealed.iv,
+                                "body" to Base64.encodeToString(sealed.body, Base64.NO_WRAP),
+                                "keys" to sealed.keys,
+                                "edited" to true
+                            )
+                        ).await()
+                    }
+                    if (storageMode == StorageMode.PHONE) {
+                        LocalStore.save(
+                            context,
+                            me.uid,
+                            chat.id,
+                            StoredMessage(targetEdit.id, me.uid, nowMillis, "text", plainBytes, targetEdit.expiresAtMillis)
+                        )
+                        localMessages = localMessages.map {
+                            if (it.id == targetEdit.id) Message(it.id, it.from, text, null, null, true, it.reactions, it.expiresAtMillis)
+                            else it
+                        }
+                    }
+                    editingMsg = null
+                    draft = ""
+                    lastTypingPing = 0L
+                    setTyping(chat.id, me.uid, false)
+                    sending = false
+                    return@launch
+                }
+
+                val previewSealed = withContext(Dispatchers.Default) { Crypto.encrypt(plainBytes, keys) }
+                val msgRef = chatRef.collection("messages").document()
+                val expMillis = if (chat.disappearSeconds > 0L) nowMillis + chat.disappearSeconds * 1000L else 0L
                 val batch = db().batch()
                 batch.set(
                     chatRef,
@@ -419,26 +492,25 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                     ),
                     SetOptions.merge()
                 )
-                batch.set(
-                    msgRef,
-                    mapOf(
-                        "from" to me.uid,
-                        "kind" to "text",
-                        "iv" to sealed.iv,
-                        "body" to Base64.encodeToString(sealed.body, Base64.NO_WRAP),
-                        "keys" to sealed.keys,
-                        "at" to FieldValue.serverTimestamp()
-                    )
+                val msgPayload = mutableMapOf<String, Any>(
+                    "from" to me.uid,
+                    "kind" to "text",
+                    "iv" to sealed.iv,
+                    "body" to Base64.encodeToString(sealed.body, Base64.NO_WRAP),
+                    "keys" to sealed.keys,
+                    "at" to FieldValue.serverTimestamp()
                 )
+                if (expMillis > 0L) msgPayload["expiresAtMillis"] = expMillis
+                batch.set(msgRef, msgPayload)
                 withTimeout(20_000) { batch.commit().await() }
                 if (storageMode == StorageMode.PHONE) {
                     LocalStore.save(
                         context,
                         me.uid,
                         chat.id,
-                        StoredMessage(msgRef.id, me.uid, nowMillis, "text", plainBytes)
+                        StoredMessage(msgRef.id, me.uid, nowMillis, "text", plainBytes, expMillis)
                     )
-                    localMessages = (localMessages + Message(msgRef.id, me.uid, text, null, null))
+                    localMessages = (localMessages + Message(msgRef.id, me.uid, text, null, null, expiresAtMillis = expMillis))
                         .distinctBy { it.id }
                 }
                 draft = ""
@@ -450,8 +522,27 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
         }
     }
 
+    fun toggleReaction(msg: Message, emoji: String) {
+        selectedMsg = null
+        val currentEmoji = msg.reactions[me.uid]
+        val nextReactions = if (currentEmoji == emoji) msg.reactions - me.uid else msg.reactions + (me.uid to emoji)
+        messages = messages.map {
+            if (it.id == msg.id) Message(it.id, it.from, it.text, it.photoBytes, it.photo, it.edited, nextReactions, it.expiresAtMillis)
+            else it
+        }
+        scope.launch {
+            runCatching {
+                val fieldValue: Any = if (currentEmoji == emoji) FieldValue.delete() else emoji
+                db().collection("chats").document(chat.id)
+                    .collection("messages").document(msg.id)
+                    .update("reactions.${me.uid}", fieldValue).await()
+            }
+        }
+    }
+
     fun deleteForMe(msg: Message) {
         selectedMsg = null
+        LocalStore.remove(context, me.uid, chat.id, msg.id)
         localMessages = localMessages.filterNot { it.id == msg.id }
         messages = messages.filterNot { it.id == msg.id }
         cache.remove(msg.id)
@@ -467,6 +558,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
     fun unsendForEveryone(msg: Message) {
         if (msg.from != me.uid) return
         selectedMsg = null
+        LocalStore.remove(context, me.uid, chat.id, msg.id)
         localMessages = localMessages.filterNot { it.id == msg.id }
         messages = messages.filterNot { it.id == msg.id }
         cache.remove(msg.id)
@@ -477,6 +569,74 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                     .delete().await()
             } catch (e: Exception) {
                 status = "Could not unsend message."
+            }
+        }
+    }
+
+    fun cycleDisappear() {
+        val next = when (chat.disappearSeconds) {
+            0L -> 86_400L
+            86_400L -> 604_800L
+            else -> 0L
+        }
+        scope.launch {
+            runCatching {
+                db().collection("chats").document(chat.id)
+                    .set(mapOf("disappearSeconds" to next), SetOptions.merge()).await()
+            }
+        }
+    }
+
+    fun saveGroupRename() {
+        val clean = newGroupName.trim()
+        if (!isAdmin || clean.isEmpty()) return
+        scope.launch {
+            try {
+                db().collection("chats").document(chat.id)
+                    .update("groupName", clean).await()
+                renamingGroup = false
+            } catch (e: Exception) {
+                status = "Could not rename group."
+            }
+        }
+    }
+
+    fun addGroupMember() {
+        if (!isAdmin) return
+        scope.launch {
+            try {
+                val person = findPerson(addMemberInput)
+                if (person == null) {
+                    status = "No one has that username."
+                } else if (chat.members.contains(person.uid)) {
+                    status = "Already in the group."
+                } else if (chat.members.size >= MAX_GROUP) {
+                    status = "A group can have up to $MAX_GROUP people."
+                } else {
+                    db().collection("chats").document(chat.id).update(
+                        mapOf(
+                            "members" to FieldValue.arrayUnion(person.uid),
+                            "names.${person.uid}" to person.name,
+                            "usernames.${person.uid}" to person.username
+                        )
+                    ).await()
+                    addMemberInput = ""
+                    addingMember = false
+                    status = ""
+                }
+            } catch (e: Exception) {
+                status = "Could not add member."
+            }
+        }
+    }
+
+    fun removeGroupMember(targetUid: String) {
+        if (!isAdmin || targetUid == me.uid) return
+        scope.launch {
+            runCatching {
+                db().collection("chats").document(chat.id).update(
+                    mapOf("members" to FieldValue.arrayRemove(targetUid))
+                ).await()
             }
         }
     }
@@ -526,11 +686,16 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                     fontSize = 18.sp,
                     fontWeight = FontWeight.SemiBold
                 )
+                val sub = buildString {
+                    if (typingLabel.isNotEmpty()) append(typingLabel)
+                    else if (chat.group) append("Group  •  ${chat.members.size} members")
+                    else if (otherUsername.isNotEmpty()) append("@$otherUsername")
+                    else append("Direct chat")
+                    if (chat.disappearSeconds > 0L) append("  •  ${disappearLabel(chat.disappearSeconds)}")
+                }
                 Text(
-                    if (typingLabel.isNotEmpty()) typingLabel
-                    else if (chat.group) "Group  •  ${chat.members.size} members"
-                    else if (otherUsername.isNotEmpty()) "@$otherUsername" else "Direct chat",
-                    color = if (typingLabel.isNotEmpty()) Yellow else Grey,
+                    sub,
+                    color = if (typingLabel.isNotEmpty() || chat.disappearSeconds > 0L) Yellow else Grey,
                     fontSize = 13.sp
                 )
             }
@@ -538,6 +703,8 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                 LinkButton("More") {
                     confirmLeave = false
                     confirmBlock = false
+                    renamingGroup = false
+                    addingMember = false
                     menuOpen = !menuOpen
                 }
             }
@@ -550,6 +717,52 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                     .background(Card)
                     .padding(horizontal = 20.dp, vertical = 8.dp)
             ) {
+                LinkButton("Disappearing messages: ${disappearLabel(chat.disappearSeconds)}", Yellow) {
+                    cycleDisappear()
+                }
+
+                if (isAdmin) {
+                    if (renamingGroup) {
+                        Group { Field(newGroupName, { if (it.length <= 40) newGroupName = it }, "Group name") }
+                        Row {
+                            LinkButton("Save", Yellow) { saveGroupRename() }
+                            Spacer(Modifier.width(20.dp))
+                            LinkButton("Cancel", Grey) { renamingGroup = false }
+                        }
+                    } else {
+                        LinkButton("Rename group", Yellow) {
+                            newGroupName = chat.groupName
+                            renamingGroup = true
+                        }
+                    }
+
+                    if (addingMember) {
+                        Group { Field(addMemberInput, { addMemberInput = it }, "Friend's username") }
+                        Row {
+                            LinkButton("Add", Yellow) { addGroupMember() }
+                            Spacer(Modifier.width(20.dp))
+                            LinkButton("Cancel", Grey) { addingMember = false }
+                        }
+                    } else {
+                        LinkButton("Add member", Yellow) {
+                            addMemberInput = ""
+                            addingMember = true
+                        }
+                    }
+
+                    chat.members.filter { it != me.uid }.forEach { memberUid ->
+                        val memberLabel = chat.names[memberUid] ?: chat.usernames[memberUid] ?: memberUid
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(memberLabel, color = Color.White, fontSize = 14.sp)
+                            LinkButton("Remove", Red) { removeGroupMember(memberUid) }
+                        }
+                    }
+                }
+
                 if (otherUid.isNotEmpty()) {
                     if (confirmBlock) {
                         Text(
@@ -591,26 +804,42 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                     .background(Segment)
                     .padding(horizontal = 20.dp, vertical = 10.dp)
             ) {
-                Text(
-                    if (activeActionMsg.text.isNotEmpty()) "Message options" else "Photo options",
-                    color = Color.White,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    QUICK_REACTIONS.forEach { emoji ->
+                        Text(
+                            emoji,
+                            fontSize = 22.sp,
+                            modifier = Modifier.tap { toggleReaction(activeActionMsg, emoji) }
+                        )
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (activeActionMsg.text.isNotEmpty()) {
                         LinkButton("Copy", Yellow) {
                             clipboard.setText(AnnotatedString(activeActionMsg.text))
                             selectedMsg = null
                         }
-                        Spacer(Modifier.width(20.dp))
+                        Spacer(Modifier.width(16.dp))
+                    }
+                    if (activeActionMsg.from == me.uid && activeActionMsg.photo == null && activeActionMsg.text.isNotEmpty()) {
+                        LinkButton("Edit", Yellow) {
+                            editingMsg = activeActionMsg
+                            draft = activeActionMsg.text
+                            selectedMsg = null
+                        }
+                        Spacer(Modifier.width(16.dp))
                     }
                     LinkButton("Delete for me", Red) { deleteForMe(activeActionMsg) }
                     if (activeActionMsg.from == me.uid) {
-                        Spacer(Modifier.width(20.dp))
+                        Spacer(Modifier.width(16.dp))
                         LinkButton("Unsend", Red) { unsendForEveryone(activeActionMsg) }
                     }
-                    Spacer(Modifier.width(20.dp))
+                    Spacer(Modifier.width(16.dp))
                     LinkButton("Close", Grey) { selectedMsg = null }
                 }
             }
@@ -676,6 +905,37 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                                     modifier = if (bmp != null) Modifier.padding(top = 6.dp, start = 6.dp, end = 6.dp) else Modifier
                                 )
                             }
+                            if (msg.edited) {
+                                Text(
+                                    "edited",
+                                    color = if (mine) Black.copy(alpha = 0.65f) else Grey,
+                                    fontSize = 11.sp,
+                                    modifier = Modifier.padding(top = 2.dp)
+                                )
+                            }
+                        }
+                    }
+                    if (msg.reactions.isNotEmpty()) {
+                        val grouped = msg.reactions.values.groupingBy { it }.eachCount()
+                        Row(
+                            modifier = Modifier.padding(top = 3.dp, start = 4.dp, end = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            grouped.forEach { (emoji, count) ->
+                                Box(
+                                    Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(Segment)
+                                        .tap { toggleReaction(msg, emoji) }
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        if (count > 1) "$emoji $count" else emoji,
+                                        color = Color.White,
+                                        fontSize = 12.sp
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -689,6 +949,23 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                 fontSize = 13.sp,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
             )
+        }
+
+        if (editingMsg != null) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .background(Segment)
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Editing message", color = Yellow, fontSize = 13.sp)
+                LinkButton("Cancel", Grey) {
+                    editingMsg = null
+                    draft = ""
+                }
+            }
         }
 
         when {
@@ -711,19 +988,23 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                LinkButton("+") { if (!sending) pickPhoto.launch("image/*") }
-                Spacer(Modifier.width(8.dp))
+                if (editingMsg == null) {
+                    LinkButton("+") { if (!sending) pickPhoto.launch("image/*") }
+                    Spacer(Modifier.width(8.dp))
+                }
                 BasicTextField(
                     value = draft,
                     onValueChange = { next ->
                         draft = next
-                        val now = System.currentTimeMillis()
-                        if (next.isNotBlank() && now - lastTypingPing > 3_000L) {
-                            lastTypingPing = now
-                            setTyping(chat.id, me.uid, true)
-                        } else if (next.isBlank() && lastTypingPing != 0L) {
-                            lastTypingPing = 0L
-                            setTyping(chat.id, me.uid, false)
+                        if (editingMsg == null) {
+                            val now = System.currentTimeMillis()
+                            if (next.isNotBlank() && now - lastTypingPing > 3_000L) {
+                                lastTypingPing = now
+                                setTyping(chat.id, me.uid, true)
+                            } else if (next.isBlank() && lastTypingPing != 0L) {
+                                lastTypingPing = 0L
+                                setTyping(chat.id, me.uid, false)
+                            }
                         }
                     },
                     textStyle = TextStyle(color = Color.White, fontSize = 16.sp),
@@ -739,7 +1020,9 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                     }
                 )
                 Spacer(Modifier.width(8.dp))
-                LinkButton(if (sending) "..." else "Send") { if (!sending) send() }
+                LinkButton(if (sending) "..." else if (editingMsg != null) "Save" else "Send") {
+                    if (!sending) send()
+                }
             }
         }
     }
