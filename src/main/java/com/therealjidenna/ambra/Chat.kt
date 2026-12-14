@@ -8,6 +8,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -23,7 +24,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -111,9 +114,16 @@ private fun markRead(chatId: String, uid: String) {
         .set(mapOf("lastRead" to mapOf(uid to nowMillis)), SetOptions.merge())
 }
 
+private fun setTyping(chatId: String, uid: String, active: Boolean) {
+    val value: Any = if (active) System.currentTimeMillis() else FieldValue.delete()
+    db().collection("chats").document(chatId)
+        .set(mapOf("typing" to mapOf(uid to value)), SetOptions.merge())
+}
+
 @Composable
 fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val storageMode = remember { LocalStore.mode(context, me.uid) }
     var chat by remember { mutableStateOf(start) }
     var documents by remember { mutableStateOf(listOf<DocumentSnapshot>()) }
@@ -127,6 +137,8 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
     var menuOpen by remember { mutableStateOf(false) }
     var confirmLeave by remember { mutableStateOf(false) }
     var confirmBlock by remember { mutableStateOf(false) }
+    var selectedMsg by remember { mutableStateOf<Message?>(null) }
+    var lastTypingPing by remember { mutableStateOf(0L) }
     val cache = remember { mutableMapOf<String, Message>() }
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
@@ -137,6 +149,23 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
     }
     val otherUsername = remember(chat, otherUid) {
         if (otherUid.isEmpty()) "" else chat.usernames[otherUid].orEmpty()
+    }
+
+    val typingLabel = remember(chat.typingMillis, me.uid, chat.group, chat.names, chat.usernames) {
+        val now = System.currentTimeMillis()
+        val activeTypers = chat.typingMillis
+            .filter { (uid, ts) -> uid != me.uid && (now - ts) < 6_000L }
+            .keys
+        when {
+            activeTypers.isEmpty() -> ""
+            !chat.group -> "typing..."
+            activeTypers.size == 1 -> {
+                val u = activeTypers.first()
+                val label = chat.names[u] ?: chat.usernames[u] ?: "Someone"
+                "$label is typing..."
+            }
+            else -> "${activeTypers.size} people typing..."
+        }
     }
 
     val pickPhoto = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
@@ -184,7 +213,8 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                         "lastIv" to previewSealed.iv,
                         "lastBody" to Base64.encodeToString(previewSealed.body, Base64.NO_WRAP),
                         "lastKeys" to previewSealed.keys,
-                        "lastRead" to mapOf(me.uid to nowMillis)
+                        "lastRead" to mapOf(me.uid to nowMillis),
+                        "typing" to mapOf(me.uid to FieldValue.delete())
                     ),
                     SetOptions.merge()
                 )
@@ -273,20 +303,25 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
             chatSub.remove()
             msgSub.remove()
             blockSub?.remove()
+            setTyping(chat.id, me.uid, false)
         }
     }
 
     LaunchedEffect(documents, storageMode) {
+        val presentIds = documents.map { it.id }.toSet()
         val decoded = withContext(Dispatchers.Default) {
             documents.mapNotNull { doc ->
-                cache[doc.id]?.let { return@mapNotNull it }
                 val from = doc.getString("from").orEmpty()
                 val kind = doc.getString("kind") ?: "text"
                 val iv = doc.getString("iv").orEmpty()
                 val bodyText = doc.getString("body").orEmpty()
                 val keys = textMap(doc.get("keys"))
                 val myKey = keys[me.uid]
-                if (iv.isEmpty() || bodyText.isEmpty() || myKey.isNullOrEmpty()) return@mapNotNull null
+                if (iv.isEmpty() || bodyText.isEmpty() || myKey.isNullOrEmpty()) {
+                    cache.remove(doc.id)
+                    return@mapNotNull null
+                }
+                cache[doc.id]?.let { return@mapNotNull it }
                 val body = Base64.decode(bodyText, Base64.NO_WRAP)
                 val plain = Crypto.decrypt(me.uid, iv, body, myKey)
                 val atMillis = doc.getTimestamp("at")?.toDate()?.time ?: System.currentTimeMillis()
@@ -323,7 +358,11 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
             for (m in decoded) byId[m.id] = m
             byId.values.toList()
         } else {
-            decoded
+            val keptLocal = localMessages.filter { it.id !in presentIds }
+            val byId = LinkedHashMap<String, Message>()
+            for (m in keptLocal) byId[m.id] = m
+            for (m in decoded) byId[m.id] = m
+            byId.values.toList()
         }
         if (decoded.isNotEmpty()) {
             markRead(chat.id, me.uid)
@@ -373,7 +412,8 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                         "lastIv" to previewSealed.iv,
                         "lastBody" to Base64.encodeToString(previewSealed.body, Base64.NO_WRAP),
                         "lastKeys" to previewSealed.keys,
-                        "lastRead" to mapOf(me.uid to nowMillis)
+                        "lastRead" to mapOf(me.uid to nowMillis),
+                        "typing" to mapOf(me.uid to FieldValue.delete())
                     ),
                     SetOptions.merge()
                 )
@@ -400,10 +440,42 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                         .distinctBy { it.id }
                 }
                 draft = ""
+                lastTypingPing = 0L
             } catch (e: Exception) {
                 status = "Could not send. ${e.localizedMessage}"
             }
             sending = false
+        }
+    }
+
+    fun deleteForMe(msg: Message) {
+        selectedMsg = null
+        localMessages = localMessages.filterNot { it.id == msg.id }
+        messages = messages.filterNot { it.id == msg.id }
+        cache.remove(msg.id)
+        scope.launch {
+            runCatching {
+                db().collection("chats").document(chat.id)
+                    .collection("messages").document(msg.id)
+                    .update("keys.${me.uid}", FieldValue.delete()).await()
+            }
+        }
+    }
+
+    fun unsendForEveryone(msg: Message) {
+        if (msg.from != me.uid) return
+        selectedMsg = null
+        localMessages = localMessages.filterNot { it.id == msg.id }
+        messages = messages.filterNot { it.id == msg.id }
+        cache.remove(msg.id)
+        scope.launch {
+            try {
+                db().collection("chats").document(chat.id)
+                    .collection("messages").document(msg.id)
+                    .delete().await()
+            } catch (e: Exception) {
+                status = "Could not unsend message."
+            }
         }
     }
 
@@ -453,9 +525,10 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    if (chat.group) "Group  •  ${chat.members.size} members"
+                    if (typingLabel.isNotEmpty()) typingLabel
+                    else if (chat.group) "Group  •  ${chat.members.size} members"
                     else if (otherUsername.isNotEmpty()) "@$otherUsername" else "Direct chat",
-                    color = Grey,
+                    color = if (typingLabel.isNotEmpty()) Yellow else Grey,
                     fontSize = 13.sp
                 )
             }
@@ -508,6 +581,39 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
             }
         }
 
+        val activeActionMsg = selectedMsg
+        if (activeActionMsg != null) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .background(Segment)
+                    .padding(horizontal = 20.dp, vertical = 10.dp)
+            ) {
+                Text(
+                    if (activeActionMsg.text.isNotEmpty()) "Message options" else "Photo options",
+                    color = Color.White,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (activeActionMsg.text.isNotEmpty()) {
+                        LinkButton("Copy", Yellow) {
+                            clipboard.setText(AnnotatedString(activeActionMsg.text))
+                            selectedMsg = null
+                        }
+                        Spacer(Modifier.width(20.dp))
+                    }
+                    LinkButton("Delete for me", Red) { deleteForMe(activeActionMsg) }
+                    if (activeActionMsg.from == me.uid) {
+                        Spacer(Modifier.width(20.dp))
+                        LinkButton("Unsend", Red) { unsendForEveryone(activeActionMsg) }
+                    }
+                    Spacer(Modifier.width(20.dp))
+                    LinkButton("Close", Grey) { selectedMsg = null }
+                }
+            }
+        }
+
         LazyColumn(
             state = listState,
             modifier = Modifier
@@ -541,6 +647,10 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                             .widthIn(max = 280.dp)
                             .clip(RoundedCornerShape(16.dp))
                             .background(if (mine) Yellow else Card)
+                            .combinedClickable(
+                                onClick = {},
+                                onLongClick = { selectedMsg = msg }
+                            )
                             .padding(if (msg.photo != null) 6.dp else 12.dp)
                     ) {
                         Column {
@@ -603,7 +713,17 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                 Spacer(Modifier.width(8.dp))
                 BasicTextField(
                     value = draft,
-                    onValueChange = { draft = it },
+                    onValueChange = { next ->
+                        draft = next
+                        val now = System.currentTimeMillis()
+                        if (next.isNotBlank() && now - lastTypingPing > 3_000L) {
+                            lastTypingPing = now
+                            setTyping(chat.id, me.uid, true)
+                        } else if (next.isBlank() && lastTypingPing != 0L) {
+                            lastTypingPing = 0L
+                            setTyping(chat.id, me.uid, false)
+                        }
+                    },
                     textStyle = TextStyle(color = Color.White, fontSize = 16.sp),
                     cursorBrush = SolidColor(Yellow),
                     modifier = Modifier
