@@ -367,26 +367,21 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
         val msgRef = chatRef.collection("messages").document()
         val nowMillis = System.currentTimeMillis()
         val expMillis = if (chat.disappearSeconds > 0L) nowMillis + chat.disappearSeconds * 1000L else 0L
-        val batch = db().batch()
-        batch.set(
-            chatRef,
-            mapOf(
-                "isGroup" to chat.group,
-                "groupName" to chat.groupName,
-                "admin" to chat.admin,
-                "members" to recipients,
-                "names" to chat.names + mapOf(me.uid to me.name),
-                "usernames" to chat.usernames + mapOf(me.uid to me.username),
-                "updatedAt" to FieldValue.serverTimestamp(),
-                "lastSender" to me.uid,
-                "lastKind" to kind,
-                "lastIv" to previewSealed.iv,
-                "lastBody" to Base64.encodeToString(previewSealed.body, Base64.NO_WRAP),
-                "lastKeys" to previewSealed.keys,
-                "lastRead" to mapOf(me.uid to nowMillis),
-                "typing" to mapOf(me.uid to FieldValue.delete())
-            ),
-            SetOptions.merge()
+        val chatData = mapOf(
+            "isGroup" to chat.group,
+            "groupName" to chat.groupName,
+            "admin" to chat.admin,
+            "members" to recipients,
+            "names" to chat.names + mapOf(me.uid to me.name),
+            "usernames" to chat.usernames + mapOf(me.uid to me.username),
+            "updatedAt" to FieldValue.serverTimestamp(),
+            "lastSender" to me.uid,
+            "lastKind" to kind,
+            "lastIv" to previewSealed.iv,
+            "lastBody" to Base64.encodeToString(previewSealed.body, Base64.NO_WRAP),
+            "lastKeys" to previewSealed.keys,
+            "lastRead" to mapOf(me.uid to nowMillis),
+            "typing" to mapOf(me.uid to FieldValue.delete())
         )
         val msgPayload = mutableMapOf<String, Any>(
             "from" to me.uid,
@@ -397,8 +392,11 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
             "at" to FieldValue.serverTimestamp()
         )
         if (expMillis > 0L) msgPayload["expiresAtMillis"] = expMillis
-        batch.set(msgRef, msgPayload)
-        withTimeout(20_000) { batch.commit().await() }
+
+        withTimeout(20_000) {
+            chatRef.set(chatData, SetOptions.merge()).await()
+            msgRef.set(msgPayload).await()
+        }
 
         if (storageMode == StorageMode.PHONE) {
             LocalStore.save(
