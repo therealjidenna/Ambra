@@ -52,6 +52,7 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.SetOptions
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -349,7 +350,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
         }
     }
 
-    suspend fun dispatchPayload(kind: String, payloadBytes: ByteArray, previewLabel: String) {
+    suspend fun dispatchPayload(kind: String, payloadBytes: ByteArray, previewLabel: String): Boolean {
         val baseMembers = if (chat.members.isNotEmpty()) chat.members
         else listOfNotNull(me.uid, otherUid.takeIf { it.isNotEmpty() })
         val recipients = (baseMembers + me.uid).distinct()
@@ -357,7 +358,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
         val missing = recipients.filter { it !in keys }
         if (missing.isNotEmpty()) {
             status = "One of the recipients hasn't set up encryption yet."
-            return
+            return false
         }
         val sealed = withContext(Dispatchers.Default) { Crypto.encrypt(payloadBytes, keys) }
         val previewSealed = withContext(Dispatchers.Default) {
@@ -393,9 +394,16 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
         )
         if (expMillis > 0L) msgPayload["expiresAtMillis"] = expMillis
 
-        withTimeout(20_000) {
-            chatRef.set(chatData, SetOptions.merge()).await()
-            msgRef.set(msgPayload).await()
+        // One atomic batch: the chat summary and the message are saved together or not at all.
+        val batch = db().batch()
+        batch.set(chatRef, chatData, SetOptions.merge())
+        batch.set(msgRef, msgPayload)
+        try {
+            withTimeout(20_000) { batch.commit().await() }
+        } catch (_: TimeoutCancellationException) {
+            // Offline: Firestore keeps the write queued and sends it when the connection returns.
+            status = "No connection. Your message will send when you're back online."
+            return true
         }
 
         if (storageMode == StorageMode.PHONE) {
@@ -431,6 +439,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
             }
             localMessages = (localMessages + built).distinctBy { it.id }
         }
+        return true
     }
 
     fun scheduleDraft(delayMillis: Long) {
@@ -481,8 +490,14 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                 scheduledItems = remaining
                 ScheduleStore.saveAll(context, me.uid, chat.id, remaining)
                 for (item in due) {
-                    runCatching {
+                    val sent = runCatching {
                         dispatchPayload("text", item.text.toByteArray(Charsets.UTF_8), item.text.replace('\n', ' '))
+                    }.getOrDefault(false)
+                    if (!sent) {
+                        // Keep it and try again shortly instead of losing it.
+                        val retry = item.copy(sendAtMillis = System.currentTimeMillis() + 30_000L)
+                        scheduledItems = (scheduledItems + retry).sortedBy { it.sendAtMillis }
+                        ScheduleStore.saveAll(context, me.uid, chat.id, scheduledItems)
                     }
                 }
             } else {
@@ -653,6 +668,11 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
         }
     }
 
+    // The chat document only exists after the first message is sent. Rules deny reading
+    // messages of a chat that does not exist yet, and a denied listener stops for good,
+    // so the message listeners wait until the chat exists.
+    var chatReady by remember { mutableStateOf(start.updatedAtMillis > 0L) }
+
     DisposableEffect(chat.id, me.uid) {
         val chatSub = db().collection("chats").document(chat.id)
             .addSnapshotListener { snap, _ ->
@@ -660,29 +680,42 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                     val updated = convoFrom(snap)
                     chat = updated
                     memberOfChat = if (updated.group) updated.members.contains(me.uid) else true
+                    chatReady = true
                 }
             }
-        val msgSub = db().collection("chats").document(chat.id)
-            .collection("messages")
-            .orderBy("at")
-            .addSnapshotListener { snap, problem ->
-                if (problem != null) {
-                    status = "Could not load messages. Check your database rules."
-                } else if (snap != null) {
-                    documents = snap.documents
-                }
-            }
-        val notesSub = db().collection("chats").document(chat.id)
-            .collection("notes")
-            .addSnapshotListener { snap, _ ->
-                if (snap != null) {
-                    sharedNotes = snap.documents.mapNotNull { d ->
-                        val t = d.getString("text").orEmpty()
-                        if (t.isBlank()) null
-                        else SharedNote(d.id, t, d.getBoolean("done") == true)
+        onDispose { chatSub.remove() }
+    }
+
+    DisposableEffect(chat.id, me.uid, chatReady) {
+        val msgSub = if (chatReady) {
+            db().collection("chats").document(chat.id)
+                .collection("messages")
+                .orderBy("at")
+                .addSnapshotListener { snap, problem ->
+                    if (problem != null) {
+                        status = "Could not load messages. Check your database rules."
+                    } else if (snap != null) {
+                        documents = snap.documents
                     }
                 }
-            }
+        } else {
+            null
+        }
+        val notesSub = if (chatReady) {
+            db().collection("chats").document(chat.id)
+                .collection("notes")
+                .addSnapshotListener { snap, _ ->
+                    if (snap != null) {
+                        sharedNotes = snap.documents.mapNotNull { d ->
+                            val t = d.getString("text").orEmpty()
+                            if (t.isBlank()) null
+                            else SharedNote(d.id, t, d.getBoolean("done") == true)
+                        }
+                    }
+                }
+        } else {
+            null
+        }
         val blockSub = if (otherUid.isNotEmpty()) {
             db().collection("users").document(me.uid).collection("blocked").document(otherUid)
                 .addSnapshotListener { snap, _ -> blocked = snap?.exists() == true }
@@ -690,16 +723,20 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
             null
         }
         onDispose {
+            msgSub?.remove()
+            notesSub?.remove()
+            blockSub?.remove()
+        }
+    }
+
+    DisposableEffect(chat.id, me.uid) {
+        onDispose {
             stopPlayback()
             runCatching {
                 recorder?.stop()
                 recorder?.release()
             }
             recordFile?.delete()
-            chatSub.remove()
-            msgSub.remove()
-            notesSub.remove()
-            blockSub?.remove()
             setTyping(chat.id, me.uid, false)
         }
     }
@@ -783,6 +820,14 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                 msg
             }
         }
+        if (storageMode == StorageMode.PHONE && decoded.isNotEmpty()) {
+            // Received messages are saved on this phone and their cloud copy is then removed,
+            // so remember them here or they vanish from the screen on the next update.
+            val known = LinkedHashMap<String, Message>()
+            for (m in localMessages) known[m.id] = m
+            for (m in decoded) known[m.id] = m
+            localMessages = known.values.toList()
+        }
         val activeLocal = localMessages.filter { it.expiresAtMillis == 0L || it.expiresAtMillis > now }
         messages = if (storageMode == StorageMode.PHONE) {
             val byId = LinkedHashMap<String, Message>()
@@ -857,10 +902,12 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                     return@launch
                 }
 
-                dispatchPayload("text", text.toByteArray(Charsets.UTF_8), text.replace('\n', ' '))
-                draft = ""
-                schedulePickerOpen = false
-                lastTypingPing = 0L
+                val sent = dispatchPayload("text", text.toByteArray(Charsets.UTF_8), text.replace('\n', ' '))
+                if (sent) {
+                    draft = ""
+                    schedulePickerOpen = false
+                    lastTypingPing = 0L
+                }
             } catch (e: Exception) {
                 status = "Could not send. ${e.localizedMessage}"
             }
