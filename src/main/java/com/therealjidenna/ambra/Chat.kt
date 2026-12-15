@@ -14,6 +14,13 @@ import android.os.Build
 import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -1069,7 +1076,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
             }
         }
 
-        if (notesOpen) {
+        AnimatedVisibility(visible = notesOpen) {
             Column(
                 Modifier
                     .fillMaxWidth()
@@ -1127,7 +1134,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
             }
         }
 
-        if (menuOpen) {
+        AnimatedVisibility(visible = menuOpen) {
             Column(
                 Modifier
                     .fillMaxWidth()
@@ -1247,50 +1254,52 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
         }
 
         val activeActionMsg = selectedMsg
-        if (activeActionMsg != null) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .background(Segment)
-                    .padding(horizontal = 20.dp, vertical = 10.dp)
-            ) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    verticalAlignment = Alignment.CenterVertically
+        AnimatedVisibility(visible = activeActionMsg != null) {
+            if (activeActionMsg != null) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(Segment)
+                        .padding(horizontal = 20.dp, vertical = 10.dp)
                 ) {
-                    QUICK_REACTIONS.forEach { emoji ->
-                        Text(
-                            emoji,
-                            fontSize = 22.sp,
-                            modifier = Modifier.tap { toggleReaction(activeActionMsg, emoji) }
-                        )
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        QUICK_REACTIONS.forEach { emoji ->
+                            Text(
+                                emoji,
+                                fontSize = 22.sp,
+                                modifier = Modifier.tap { toggleReaction(activeActionMsg, emoji) }
+                            )
+                        }
                     }
-                }
-                Spacer(Modifier.height(6.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (activeActionMsg.text.isNotEmpty()) {
-                        LinkButton("Copy", Yellow) {
-                            clipboard.setText(AnnotatedString(activeActionMsg.text))
-                            selectedMsg = null
+                    Spacer(Modifier.height(6.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (activeActionMsg.text.isNotEmpty()) {
+                            LinkButton("Copy", Yellow) {
+                                clipboard.setText(AnnotatedString(activeActionMsg.text))
+                                selectedMsg = null
+                            }
+                            Spacer(Modifier.width(16.dp))
+                        }
+                        if (activeActionMsg.from == me.uid && activeActionMsg.kind == "text" && activeActionMsg.text.isNotEmpty()) {
+                            LinkButton("Edit", Yellow) {
+                                editingMsg = activeActionMsg
+                                draft = activeActionMsg.text
+                                selectedMsg = null
+                            }
+                            Spacer(Modifier.width(16.dp))
+                        }
+                        LinkButton("Delete for me", Red) { deleteForMe(activeActionMsg) }
+                        if (activeActionMsg.from == me.uid) {
+                            Spacer(Modifier.width(16.dp))
+                            LinkButton("Unsend", Red) { unsendForEveryone(activeActionMsg) }
                         }
                         Spacer(Modifier.width(16.dp))
+                        LinkButton("Close", Grey) { selectedMsg = null }
                     }
-                    if (activeActionMsg.from == me.uid && activeActionMsg.kind == "text" && activeActionMsg.text.isNotEmpty()) {
-                        LinkButton("Edit", Yellow) {
-                            editingMsg = activeActionMsg
-                            draft = activeActionMsg.text
-                            selectedMsg = null
-                        }
-                        Spacer(Modifier.width(16.dp))
-                    }
-                    LinkButton("Delete for me", Red) { deleteForMe(activeActionMsg) }
-                    if (activeActionMsg.from == me.uid) {
-                        Spacer(Modifier.width(16.dp))
-                        LinkButton("Unsend", Red) { unsendForEveryone(activeActionMsg) }
-                    }
-                    Spacer(Modifier.width(16.dp))
-                    LinkButton("Close", Grey) { selectedMsg = null }
                 }
             }
         }
@@ -1311,89 +1320,106 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                 } else {
                     ""
                 }
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalAlignment = if (mine) Alignment.End else Alignment.Start
-                ) {
-                    if (senderName.isNotEmpty()) {
-                        Text(
-                            senderName,
-                            color = Grey,
-                            fontSize = 12.sp,
-                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                var entered by remember(msg.id) { mutableStateOf(false) }
+                LaunchedEffect(msg.id) { entered = true }
+
+                AnimatedVisibility(
+                    visible = entered,
+                    enter = fadeIn(animationSpec = tween(180)) +
+                        slideInVertically(
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMediumLow
+                            ),
+                            initialOffsetY = { it / 3 }
                         )
-                    }
-                    Box(
+                ) {
+                    Column(
                         modifier = Modifier
-                            .widthIn(max = 280.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(if (mine) Yellow else Card)
-                            .combinedClickable(
-                                onClick = {
-                                    if (msg.kind == "audio") playAudio(msg)
-                                },
-                                onLongClick = { selectedMsg = msg }
-                            )
-                            .padding(if (msg.photo != null) 6.dp else 12.dp)
+                            .fillMaxWidth()
+                            .animateContentSize(animationSpec = tween(180)),
+                        horizontalAlignment = if (mine) Alignment.End else Alignment.Start
                     ) {
-                        Column {
-                            val bmp = msg.photo
-                            if (bmp != null) {
-                                Image(
-                                    bitmap = bmp.asImageBitmap(),
-                                    contentDescription = "Photo",
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(max = 260.dp)
-                                        .clip(RoundedCornerShape(12.dp))
+                        if (senderName.isNotEmpty()) {
+                            Text(
+                                senderName,
+                                color = Grey,
+                                fontSize = 12.sp,
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .widthIn(max = 280.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(if (mine) Yellow else Card)
+                                .combinedClickable(
+                                    onClick = {
+                                        if (msg.kind == "audio") playAudio(msg)
+                                    },
+                                    onLongClick = { selectedMsg = msg }
                                 )
-                            }
-                            if (msg.kind == "audio") {
-                                val isPlaying = playingMsgId == msg.id
-                                Text(
-                                    if (isPlaying) "Stop voice note" else "Play voice note",
-                                    color = if (mine) Black else Color.White,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            } else if (msg.text.isNotEmpty()) {
-                                Text(
-                                    msg.text,
-                                    color = if (mine) Black else Color.White,
-                                    fontSize = 16.sp,
-                                    modifier = if (bmp != null) Modifier.padding(top = 6.dp, start = 6.dp, end = 6.dp) else Modifier
-                                )
-                            }
-                            if (msg.edited) {
-                                Text(
-                                    "edited",
-                                    color = if (mine) Black.copy(alpha = 0.65f) else Grey,
-                                    fontSize = 11.sp,
-                                    modifier = Modifier.padding(top = 2.dp)
-                                )
+                                .padding(if (msg.photo != null) 6.dp else 12.dp)
+                        ) {
+                            Column {
+                                val bmp = msg.photo
+                                if (bmp != null) {
+                                    Image(
+                                        bitmap = bmp.asImageBitmap(),
+                                        contentDescription = "Photo",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(max = 260.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                    )
+                                }
+                                if (msg.kind == "audio") {
+                                    val isPlaying = playingMsgId == msg.id
+                                    Text(
+                                        if (isPlaying) "Stop voice note" else "Play voice note",
+                                        color = if (mine) Black else Color.White,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                } else if (msg.text.isNotEmpty()) {
+                                    Text(
+                                        msg.text,
+                                        color = if (mine) Black else Color.White,
+                                        fontSize = 16.sp,
+                                        modifier = if (bmp != null) Modifier.padding(top = 6.dp, start = 6.dp, end = 6.dp) else Modifier
+                                    )
+                                }
+                                if (msg.edited) {
+                                    Text(
+                                        "edited",
+                                        color = if (mine) Black.copy(alpha = 0.65f) else Grey,
+                                        fontSize = 11.sp,
+                                        modifier = Modifier.padding(top = 2.dp)
+                                    )
+                                }
                             }
                         }
-                    }
-                    if (msg.reactions.isNotEmpty()) {
-                        val grouped = msg.reactions.values.groupingBy { it }.eachCount()
-                        Row(
-                            modifier = Modifier.padding(top = 3.dp, start = 4.dp, end = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            grouped.forEach { (emoji, count) ->
-                                Box(
-                                    Modifier
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(Segment)
-                                        .tap { toggleReaction(msg, emoji) }
-                                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                                ) {
-                                    Text(
-                                        if (count > 1) "$emoji $count" else emoji,
-                                        color = Color.White,
-                                        fontSize = 12.sp
-                                    )
+                        if (msg.reactions.isNotEmpty()) {
+                            val grouped = msg.reactions.values.groupingBy { it }.eachCount()
+                            Row(
+                                modifier = Modifier.padding(top = 3.dp, start = 4.dp, end = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                grouped.forEach { (emoji, count) ->
+                                    Box(
+                                        Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(Segment)
+                                            .tap { toggleReaction(msg, emoji) }
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            if (count > 1) "$emoji $count" else emoji,
+                                            color = Color.White,
+                                            fontSize = 12.sp
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1411,7 +1437,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
             )
         }
 
-        if (editingMsg != null) {
+        AnimatedVisibility(visible = editingMsg != null) {
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -1428,7 +1454,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
             }
         }
 
-        if (schedulePickerOpen && editingMsg == null) {
+        AnimatedVisibility(visible = schedulePickerOpen && editingMsg == null) {
             Row(
                 Modifier
                     .fillMaxWidth()
