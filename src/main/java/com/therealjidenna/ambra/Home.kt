@@ -3,6 +3,7 @@ package com.therealjidenna.ambra
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.content.Intent
 import android.util.Base64
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -47,6 +48,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import java.io.ByteArrayOutputStream
+import java.security.SecureRandom
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -64,7 +66,8 @@ data class Me(
     val name: String,
     val bio: String = "",
     val statusNote: String = "Available",
-    val avatarB64: String = ""
+    val avatarB64: String = "",
+    val pin: String = ""
 )
 
 data class Person(val uid: String, val username: String, val name: String)
@@ -250,9 +253,27 @@ private fun decryptPreviewText(uid: String, chat: Convo): String {
     }
 }
 
-/** Finds someone by exact username. Returns null if nobody has it. */
+private const val PIN_LETTERS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+private val pinRule = Regex("[A-Z0-9]{8}")
+
+/** Shows a PIN as two groups of four, like K7QM-29XD. */
+fun formatPin(pin: String): String = pin.chunked(4).joinToString("-")
+
+/** Finds someone by their PIN first, then by exact username. Returns null if nobody matches. */
 suspend fun findPerson(text: String): Person? {
-    val wanted = text.trim().removePrefix("@").lowercase()
+    val typed = text.trim().removePrefix("@")
+    val pin = typed.uppercase().replace("-", "").replace(" ", "")
+    if (pin.matches(pinRule)) {
+        val hit = withTimeout(20_000) {
+            db().collection("pins").document(pin).get().await()
+        }
+        val pinUid = hit.getString("uid")
+        if (pinUid != null) {
+            val pinUsername = hit.getString("username").orEmpty()
+            return Person(pinUid, pinUsername, hit.getString("name") ?: pinUsername)
+        }
+    }
+    val wanted = typed.lowercase()
     if (!wanted.matches(usernameRule)) return null
     val found = withTimeout(20_000) {
         db().collection("usernames").document(wanted).get().await()
@@ -306,7 +327,37 @@ private suspend fun claim(user: FirebaseUser, username: String): Me {
         }.await()
     }
     if (!claimed) throw UsernameTaken()
-    return Me(user.uid, username, name, bio, statusNote, avatarB64)
+    val pin = ensurePin(user.uid, name, username, publicKey)
+    return Me(user.uid, username, name, bio, statusNote, avatarB64, pin)
+}
+
+/** Gives this account its permanent PIN the first time, and returns it every time after. */
+private suspend fun ensurePin(uid: String, name: String, username: String, publicKey: String): String {
+    val profile = db().collection("users").document(uid)
+    val saved = withTimeout(20_000) { profile.get().await() }.getString("pin")
+    if (!saved.isNullOrEmpty()) return saved
+
+    val random = SecureRandom()
+    repeat(8) {
+        val pin = (1..8).map { PIN_LETTERS[random.nextInt(PIN_LETTERS.length)] }.joinToString("")
+        val entry = db().collection("pins").document(pin)
+        val made = withTimeout(20_000) {
+            db().runTransaction { transaction ->
+                if (transaction.get(entry).exists()) {
+                    false
+                } else {
+                    transaction.set(
+                        entry,
+                        mapOf("uid" to uid, "name" to name, "username" to username, "publicKey" to publicKey)
+                    )
+                    transaction.set(profile, mapOf("pin" to pin), SetOptions.merge())
+                    true
+                }
+            }.await()
+        }
+        if (made) return pin
+    }
+    throw Exception("Could not create your PIN. Try again.")
 }
 
 @Composable
@@ -464,11 +515,7 @@ fun HomeScreen(auth: FirebaseAuth, user: FirebaseUser, onSignedOut: () -> Unit) 
                 db().collection("users").document(user.uid).get().await()
             }
             val saved = profile.getString("username")
-            val wanted = saved ?: if (methodOf(user) == Method.PIN) {
-                user.email.orEmpty().substringBefore("@")
-            } else {
-                null
-            }
+            val wanted = saved
             if (wanted != null) {
                 val claimed = claim(user, wanted)
                 me = claimed
@@ -650,7 +697,7 @@ private fun ChatListScreen(
             try {
                 val person = findPerson(search)
                 if (person == null) {
-                    error = "No one has that username."
+                    error = "No one has that PIN or username."
                 } else {
                     openDirectWith(person)
                 }
@@ -680,11 +727,14 @@ private fun ChatListScreen(
             Spacer(Modifier.width(12.dp))
             Column {
                 Title("Chats")
-                Subtitle("@${me.username}  •  ${me.statusNote.ifBlank { "Available" }}")
+                Subtitle(
+                    if (me.pin.isEmpty()) "@${me.username}  •  ${me.statusNote.ifBlank { "Available" }}"
+                    else "@${me.username}  •  PIN ${formatPin(me.pin)}"
+                )
             }
         }
         Spacer(Modifier.height(14.dp))
-        Group { Field(search, { search = it }, "Friend's username") }
+        Group { Field(search, { search = it }, "Friend's PIN or username") }
         LinkButton(if (busy) "Searching..." else "Start chat") { if (!busy) find() }
         ErrorText(error)
 
@@ -814,7 +864,7 @@ private fun NewGroupScreen(me: Me, onBack: () -> Unit, onCreated: (Convo) -> Uni
             try {
                 val person = findPerson(username)
                 if (person == null) {
-                    error = "No one has that username."
+                    error = "No one has that PIN or username."
                 } else if (person.uid == me.uid || people.any { it.uid == person.uid }) {
                     error = "Already in the group."
                 } else if (people.size + 1 >= MAX_GROUP) {
@@ -883,7 +933,7 @@ private fun NewGroupScreen(me: Me, onBack: () -> Unit, onCreated: (Convo) -> Uni
         Spacer(Modifier.height(16.dp))
         Group { Field(groupName, { if (it.length <= 40) groupName = it }, "Group name") }
         Spacer(Modifier.height(16.dp))
-        Group { Field(username, { username = it }, "Friend's username") }
+        Group { Field(username, { username = it }, "Friend's PIN or username") }
         LinkButton("Add person") { if (!busy) add() }
         people.forEach { person ->
             Row(
@@ -1012,6 +1062,10 @@ private fun AccountScreen(
                         ).await()
                     db().collection("usernames").document(me.username)
                         .set(mapOf("name" to cleanName), SetOptions.merge()).await()
+                    if (me.pin.isNotEmpty()) {
+                        db().collection("pins").document(me.pin)
+                            .set(mapOf("name" to cleanName), SetOptions.merge()).await()
+                    }
                 }
                 val updated = me.copy(
                     name = cleanName,
@@ -1065,6 +1119,9 @@ private fun AccountScreen(
                     mine.documents.map { convoFrom(it) }.filter { it.group }.forEach {
                         leaveGroup(it, me.uid).await()
                     }
+                    if (me.pin.isNotEmpty()) {
+                        db().collection("pins").document(me.pin).delete().await()
+                    }
                     db().collection("usernames").document(me.username).delete().await()
                     db().collection("users").document(me.uid).delete().await()
                 }
@@ -1095,6 +1152,20 @@ private fun AccountScreen(
                 Text(me.name, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                 Text("@${me.username}  •  ${draftStatus}", color = Yellow, fontSize = 13.sp)
                 Text(shownId(user), color = Grey, fontSize = 12.sp)
+                if (me.pin.isNotEmpty()) {
+                    Text("Your PIN: ${formatPin(me.pin)}", color = Color.White, fontSize = 13.sp)
+                }
+            }
+        }
+        if (me.pin.isNotEmpty()) {
+            LinkButton("Share my PIN", Yellow) {
+                val send = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, "Add me on Ambra. My PIN is ${formatPin(me.pin)}")
+                }
+                context.startActivity(
+                    Intent.createChooser(send, "Share your PIN").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
             }
         }
         Spacer(Modifier.height(8.dp))
