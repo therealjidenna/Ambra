@@ -11,6 +11,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -566,7 +567,28 @@ private fun ChatListScreen(
     var chats by remember { mutableStateOf(listOf<Convo>()) }
     var previews by remember { mutableStateOf(mapOf<String, String>()) }
     var avatars by remember { mutableStateOf(mapOf<String, String>()) }
+    var suggestions by remember { mutableStateOf(listOf<Person>()) }
     val scope = rememberCoroutineScope()
+
+    fun openDirectWith(person: Person) {
+        if (person.uid == me.uid) {
+            error = "That's your own username."
+            return
+        }
+        error = ""
+        val members = listOf(me.uid, person.uid).sorted()
+        onOpen(
+            Convo(
+                id = members.joinToString("_"),
+                group = false,
+                groupName = "",
+                admin = "",
+                members = members,
+                names = mapOf(me.uid to me.name, person.uid to person.name),
+                usernames = mapOf(me.uid to me.username, person.uid to person.username)
+            )
+        )
+    }
 
     DisposableEffect(me.uid) {
         val listener = db().collection("chats")
@@ -581,6 +603,20 @@ private fun ChatListScreen(
                 }
             }
         onDispose { listener.remove() }
+    }
+
+    LaunchedEffect(me.uid, chats) {
+        runCatching {
+            val snap = db().collection("users").limit(25).get().await()
+            val existingPeers = chats.filterNot { it.group }.map { it.other(me.uid) }.toSet()
+            suggestions = snap.documents.mapNotNull { doc ->
+                val uid = doc.id
+                if (uid == me.uid || uid in existingPeers) return@mapNotNull null
+                val uname = doc.getString("username").orEmpty()
+                val disp = doc.getString("name").orEmpty().ifBlank { uname }
+                if (uname.isBlank()) null else Person(uid, uname, disp)
+            }.take(12)
+        }
     }
 
     LaunchedEffect(chats, me.uid, me.avatarB64) {
@@ -615,21 +651,8 @@ private fun ChatListScreen(
                 val person = findPerson(search)
                 if (person == null) {
                     error = "No one has that username."
-                } else if (person.uid == me.uid) {
-                    error = "That's your own username."
                 } else {
-                    val members = listOf(me.uid, person.uid).sorted()
-                    onOpen(
-                        Convo(
-                            id = members.joinToString("_"),
-                            group = false,
-                            groupName = "",
-                            admin = "",
-                            members = members,
-                            names = mapOf(me.uid to me.name, person.uid to person.name),
-                            usernames = mapOf(me.uid to me.username, person.uid to person.username)
-                        )
-                    )
+                    openDirectWith(person)
                 }
             } catch (e: Exception) {
                 error = "Could not search. Check your connection."
@@ -660,10 +683,31 @@ private fun ChatListScreen(
                 Subtitle("@${me.username}  •  ${me.statusNote.ifBlank { "Available" }}")
             }
         }
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(14.dp))
         Group { Field(search, { search = it }, "Friend's username") }
         LinkButton(if (busy) "Searching..." else "Start chat") { if (!busy) find() }
         ErrorText(error)
+
+        if (suggestions.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            Text("People on Ambra", color = Grey, fontSize = 13.sp)
+            Spacer(Modifier.height(8.dp))
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(suggestions, key = { it.uid }) { person ->
+                    Column(
+                        Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Card)
+                            .tap { openDirectWith(person) }
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        Text(person.name, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        Text("@${person.username}", color = Yellow, fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+
         Spacer(Modifier.height(12.dp))
 
         if (chats.isEmpty()) {
@@ -672,7 +716,7 @@ private fun ChatListScreen(
                 color = Grey,
                 fontSize = 17.sp,
                 textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth().padding(top = 60.dp)
+                modifier = Modifier.fillMaxWidth().padding(top = 40.dp)
             )
         } else {
             LazyColumn(Modifier.weight(1f)) {
