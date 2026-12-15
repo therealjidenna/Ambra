@@ -45,12 +45,18 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.SetOptions
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
+import java.util.UUID
 
 private const val MAX_PHOTO_BYTES = 700_000
 private const val MAX_AUDIO_BYTES = 850_000
@@ -73,6 +79,49 @@ private data class SharedNote(
     val text: String,
     val done: Boolean
 )
+
+private data class ScheduledItem(
+    val id: String,
+    val text: String,
+    val sendAtMillis: Long
+)
+
+private object ScheduleStore {
+    private const val PREFS = "ambra_scheduled_msgs"
+
+    fun load(context: Context, uid: String, chatId: String): List<ScheduledItem> {
+        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString("${uid}_$chatId", null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).map { i ->
+                val obj = arr.getJSONObject(i)
+                ScheduledItem(
+                    id = obj.getString("id"),
+                    text = obj.getString("text"),
+                    sendAtMillis = obj.getLong("at")
+                )
+            }.sortedBy { it.sendAtMillis }
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveAll(context: Context, uid: String, chatId: String, items: List<ScheduledItem>) {
+        val arr = JSONArray()
+        items.forEach { item ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", item.id)
+                    put("text", item.text)
+                    put("at", item.sendAtMillis)
+                }
+            )
+        }
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString("${uid}_$chatId", arr.toString())
+            .apply()
+    }
+}
 
 private fun picture(bytes: ByteArray, sample: Int): Bitmap? {
     val opts = BitmapFactory.Options().apply { inSampleSize = sample }
@@ -198,6 +247,10 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
     var addMemberInput by remember { mutableStateOf("") }
     var selectedMsg by remember { mutableStateOf<Message?>(null) }
     var lastTypingPing by remember { mutableStateOf(0L) }
+
+    // Scheduled messages state
+    var schedulePickerOpen by remember { mutableStateOf(false) }
+    var scheduledItems by remember { mutableStateOf(ScheduleStore.load(context, me.uid, start.id)) }
 
     // Voice note recorder & player state
     var recording by remember { mutableStateOf(false) }
@@ -357,6 +410,66 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                 )
             }
             localMessages = (localMessages + built).distinctBy { it.id }
+        }
+    }
+
+    fun scheduleDraft(delayMillis: Long) {
+        val clean = draft.trim()
+        if (clean.isEmpty() || blocked || !memberOfChat) return
+        val item = ScheduledItem(
+            id = UUID.randomUUID().toString(),
+            text = clean,
+            sendAtMillis = System.currentTimeMillis() + delayMillis
+        )
+        val next = (scheduledItems + item).sortedBy { it.sendAtMillis }
+        scheduledItems = next
+        ScheduleStore.saveAll(context, me.uid, chat.id, next)
+        draft = ""
+        schedulePickerOpen = false
+        lastTypingPing = 0L
+        setTyping(chat.id, me.uid, false)
+    }
+
+    fun cancelScheduled(id: String) {
+        val next = scheduledItems.filterNot { it.id == id }
+        scheduledItems = next
+        ScheduleStore.saveAll(context, me.uid, chat.id, next)
+    }
+
+    fun sendScheduledNow(item: ScheduledItem) {
+        if (sending || blocked || !memberOfChat) return
+        cancelScheduled(item.id)
+        sending = true
+        status = ""
+        scope.launch {
+            try {
+                dispatchPayload("text", item.text.toByteArray(Charsets.UTF_8), item.text.replace('\n', ' '))
+            } catch (e: Exception) {
+                status = "Could not send scheduled message. ${e.localizedMessage}"
+            }
+            sending = false
+        }
+    }
+
+    LaunchedEffect(scheduledItems, blocked, memberOfChat) {
+        if (scheduledItems.isEmpty() || blocked || !memberOfChat) return@LaunchedEffect
+        while (scheduledItems.isNotEmpty()) {
+            val now = System.currentTimeMillis()
+            val due = scheduledItems.filter { it.sendAtMillis <= now }
+            if (due.isNotEmpty()) {
+                val remaining = scheduledItems.filter { it.sendAtMillis > now }
+                scheduledItems = remaining
+                ScheduleStore.saveAll(context, me.uid, chat.id, remaining)
+                for (item in due) {
+                    runCatching {
+                        dispatchPayload("text", item.text.toByteArray(Charsets.UTF_8), item.text.replace('\n', ' '))
+                    }
+                }
+            } else {
+                val nextAt = scheduledItems.minOfOrNull { it.sendAtMillis } ?: break
+                val waitMs = (nextAt - now).coerceIn(500L, 15_000L)
+                delay(waitMs)
+            }
         }
     }
 
@@ -724,6 +837,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
 
                 dispatchPayload("text", text.toByteArray(Charsets.UTF_8), text.replace('\n', ' '))
                 draft = ""
+                schedulePickerOpen = false
                 lastTypingPing = 0L
             } catch (e: Exception) {
                 status = "Could not send. ${e.localizedMessage}"
@@ -1099,6 +1213,39 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
             }
         }
 
+        if (scheduledItems.isNotEmpty()) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .background(Segment)
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+            ) {
+                Text("Scheduled (${scheduledItems.size})", color = Yellow, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                scheduledItems.forEach { item ->
+                    val timeStr = SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(item.sendAtMillis))
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "\"${item.text}\" at $timeStr",
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        LinkButton("Now", Yellow) { sendScheduledNow(item) }
+                        Spacer(Modifier.width(12.dp))
+                        LinkButton("Cancel", Red) { cancelScheduled(item.id) }
+                    }
+                }
+            }
+        }
+
         val activeActionMsg = selectedMsg
         if (activeActionMsg != null) {
             Column(
@@ -1281,6 +1428,23 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
             }
         }
 
+        if (schedulePickerOpen && editingMsg == null) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .background(Segment)
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Schedule:", color = Grey, fontSize = 13.sp)
+                LinkButton("15m", Yellow) { scheduleDraft(15 * 60_000L) }
+                LinkButton("1h", Yellow) { scheduleDraft(60 * 60_000L) }
+                LinkButton("3h", Yellow) { scheduleDraft(3 * 60 * 60_000L) }
+                LinkButton("Close", Grey) { schedulePickerOpen = false }
+            }
+        }
+
         when {
             !memberOfChat -> Text(
                 "You are no longer in this group.",
@@ -1341,6 +1505,10 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                         input()
                     }
                 )
+                if (editingMsg == null && draft.isNotBlank() && !sending) {
+                    Spacer(Modifier.width(8.dp))
+                    LinkButton("Later", Grey) { schedulePickerOpen = !schedulePickerOpen }
+                }
                 Spacer(Modifier.width(8.dp))
                 LinkButton(if (sending) "..." else if (editingMsg != null) "Save" else "Send") {
                     if (!sending) send()
