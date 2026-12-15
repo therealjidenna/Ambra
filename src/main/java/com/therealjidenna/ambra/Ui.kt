@@ -3,7 +3,6 @@ package com.therealjidenna.ambra
 import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -70,7 +69,7 @@ object ThemeStore {
 }
 
 fun Modifier.tap(onClick: () -> Unit): Modifier = clickable(
-    interactionSource = remember { MutableInteractionSource() },
+    interactionSource = null,
     indication = null,
     onClick = onClick
 )
