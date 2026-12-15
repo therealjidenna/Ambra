@@ -229,6 +229,9 @@ private fun readCurrentLocation(context: Context): String? {
     return "Check-in: $lat, $lng"
 }
 
+private fun inferOtherUid(chatId: String, myUid: String): String =
+    chatId.split("_").firstOrNull { it.isNotBlank() && it != myUid }.orEmpty()
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
@@ -244,7 +247,21 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
     var status by remember { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
     var blocked by remember { mutableStateOf(false) }
-    var memberOfChat by remember { mutableStateOf(start.members.contains(me.uid)) }
+
+    val otherUid = remember(chat) {
+        if (chat.group) ""
+        else chat.other(me.uid).ifBlank { inferOtherUid(chat.id, me.uid) }
+    }
+    val otherUsername = remember(chat, otherUid) {
+        if (otherUid.isEmpty()) "" else chat.usernames[otherUid].orEmpty()
+    }
+
+    var memberOfChat by remember {
+        mutableStateOf(
+            if (start.group) start.members.contains(me.uid)
+            else start.members.contains(me.uid) || inferOtherUid(start.id, me.uid).isNotEmpty()
+        )
+    }
     var menuOpen by remember { mutableStateOf(false) }
     var confirmLeave by remember { mutableStateOf(false) }
     var confirmBlock by remember { mutableStateOf(false) }
@@ -276,10 +293,6 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
     val listState = rememberLazyListState()
 
     val isAdmin = chat.group && chat.admin == me.uid
-    val otherUid = remember(chat) { if (chat.group) "" else chat.other(me.uid) }
-    val otherUsername = remember(chat, otherUid) {
-        if (otherUid.isEmpty()) "" else chat.usernames[otherUid].orEmpty()
-    }
 
     val typingLabel = remember(chat.typingMillis, me.uid, chat.group, chat.names, chat.usernames) {
         val now = System.currentTimeMillis()
@@ -337,7 +350,9 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
     }
 
     suspend fun dispatchPayload(kind: String, payloadBytes: ByteArray, previewLabel: String) {
-        val recipients = (chat.members + me.uid).distinct()
+        val baseMembers = if (chat.members.isNotEmpty()) chat.members
+        else listOfNotNull(me.uid, otherUid.takeIf { it.isNotEmpty() })
+        val recipients = (baseMembers + me.uid).distinct()
         val keys = publicKeysFor(recipients)
         val missing = recipients.filter { it !in keys }
         if (missing.isNotEmpty()) {
@@ -646,7 +661,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                 if (snap != null && snap.exists()) {
                     val updated = convoFrom(snap)
                     chat = updated
-                    memberOfChat = updated.members.contains(me.uid)
+                    memberOfChat = if (updated.group) updated.members.contains(me.uid) else true
                 }
             }
         val msgSub = db().collection("chats").document(chat.id)
@@ -803,7 +818,9 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
         scope.launch {
             try {
                 if (targetEdit != null) {
-                    val recipients = (chat.members + me.uid).distinct()
+                    val baseMembers = if (chat.members.isNotEmpty()) chat.members
+                    else listOfNotNull(me.uid, otherUid.takeIf { it.isNotEmpty() })
+                    val recipients = (baseMembers + me.uid).distinct()
                     val keys = publicKeysFor(recipients)
                     val missing = recipients.filter { it !in keys }
                     if (missing.isNotEmpty()) {
@@ -1472,7 +1489,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
         }
 
         when {
-            !memberOfChat -> Text(
+            chat.group && !memberOfChat -> Text(
                 "You are no longer in this group.",
                 color = Grey,
                 fontSize = 14.sp,
