@@ -69,12 +69,6 @@ enum class Method(val title: String) { PHONE("Phone"), EMAIL("Email"), PIN("PIN"
 private const val PHONE_DOMAIN = "@phone.ambra-fdbd0.firebaseapp.com"
 private const val PIN_DOMAIN = "@pin.ambra-fdbd0.firebaseapp.com"
 
-private fun loginEmail(method: Method, id: String): String = when (method) {
-    Method.EMAIL -> id.trim()
-    Method.PHONE -> id.replace(" ", "") + PHONE_DOMAIN
-    Method.PIN -> id.trim().lowercase() + PIN_DOMAIN
-}
-
 fun methodOf(user: FirebaseUser): Method {
     val email = user.email.orEmpty()
     return when {
@@ -131,39 +125,51 @@ fun AmbraApp() {
 @Composable
 private fun AuthScreen(auth: FirebaseAuth, onDone: () -> Unit) {
     var creating by rememberSaveable { mutableStateOf(true) }
-    var method by rememberSaveable { mutableStateOf(Method.PHONE) }
     var name by rememberSaveable { mutableStateOf("") }
-    var id by rememberSaveable { mutableStateOf("") }
+    var email by rememberSaveable { mutableStateOf("") }
     var secret by remember { mutableStateOf("") }
     var confirm by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
+    var notice by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    val usesPassword = method == Method.EMAIL
 
     fun reset() {
         secret = ""
         confirm = ""
         error = ""
+        notice = ""
     }
 
-    fun problem(): String {
-        val value = id.trim()
-        return when {
-            creating && name.isBlank() -> "Enter your name."
-            method == Method.PHONE && !value.replace(" ", "").matches(Regex("\\+[0-9]{10,15}")) ->
-                "Start with your country code, e.g. +234."
-            method == Method.EMAIL && !Patterns.EMAIL_ADDRESS.matcher(value).matches() ->
-                "Enter a valid email address."
-            method == Method.PIN && !value.matches(Regex("[A-Za-z0-9_]{3,20}")) ->
-                "Username: 3 to 20 letters, numbers or _."
-            usesPassword && creating && secret.length < 8 -> "Password needs at least 8 characters."
-            usesPassword && secret.isEmpty() -> "Enter your password."
-            !usesPassword && !secret.matches(Regex("[0-9]{6}")) -> "PIN must be 6 digits."
-            creating && secret != confirm ->
-                if (usesPassword) "Passwords don't match." else "PINs don't match."
-            else -> ""
+    fun forgotPassword() {
+        notice = ""
+        error = ""
+        if (!Patterns.EMAIL_ADDRESS.matcher(email.trim()).matches()) {
+            error = "Type your email address above first."
+            return
         }
+        busy = true
+        scope.launch {
+            try {
+                auth.sendPasswordResetEmail(email.trim()).await()
+                // Same message whether or not the email has an account, so nobody can probe for accounts.
+                notice = "If that email has an Ambra account, a reset link is on its way. Check spam too."
+            } catch (e: FirebaseAuthInvalidUserException) {
+                notice = "If that email has an Ambra account, a reset link is on its way. Check spam too."
+            } catch (e: Exception) {
+                error = friendly(e)
+            }
+            busy = false
+        }
+    }
+
+    fun problem(): String = when {
+        creating && name.isBlank() -> "Enter your name."
+        !Patterns.EMAIL_ADDRESS.matcher(email.trim()).matches() -> "Enter a valid email address."
+        creating && secret.length < 8 -> "Password needs at least 8 characters."
+        secret.isEmpty() -> "Enter your password."
+        creating && secret != confirm -> "Passwords don't match."
+        else -> ""
     }
 
     fun submit() {
@@ -172,13 +178,15 @@ private fun AuthScreen(auth: FirebaseAuth, onDone: () -> Unit) {
         busy = true
         scope.launch {
             try {
-                val email = loginEmail(method, id)
+                val address = email.trim()
                 if (creating) {
-                    val result = auth.createUserWithEmailAndPassword(email, secret).await()
+                    val result = auth.createUserWithEmailAndPassword(address, secret).await()
                     val profile = UserProfileChangeRequest.Builder().setDisplayName(name.trim()).build()
                     result.user?.updateProfile(profile)?.await()
+                    // Sends a "confirm your email" message. Failing to send must not block sign-up.
+                    runCatching { result.user?.sendEmailVerification()?.await() }
                 } else {
-                    auth.signInWithEmailAndPassword(email, secret).await()
+                    auth.signInWithEmailAndPassword(address, secret).await()
                 }
                 onDone()
             } catch (e: Exception) {
@@ -196,41 +204,39 @@ private fun AuthScreen(auth: FirebaseAuth, onDone: () -> Unit) {
     ) {
         Spacer(Modifier.height(40.dp))
         Title(if (creating) "Create Account" else "Log In")
-        Subtitle(if (creating) "Choose how you want to join Ambra." else "Welcome back to Ambra.")
+        Subtitle(if (creating) "Join Ambra with your email." else "Welcome back to Ambra.")
         Spacer(Modifier.height(24.dp))
-
-        SegmentedControl(method) {
-            if (!busy) {
-                method = it
-                id = ""
-                reset()
-            }
-        }
-        Spacer(Modifier.height(20.dp))
 
         Group {
             if (creating) {
                 Field(name, { name = it }, "Your name")
                 Line()
             }
-            when (method) {
-                Method.PHONE -> Field(id, { id = it }, "Phone number (+234...)", KeyboardType.Phone)
-                Method.EMAIL -> Field(id, { id = it }, "Email address", KeyboardType.Email)
-                Method.PIN -> Field(id, { id = it }, if (creating) "Pick a username" else "Username")
-            }
+            Field(email, { email = it }, "Email address", KeyboardType.Email)
         }
         Spacer(Modifier.height(16.dp))
 
-        val keyboard = if (usesPassword) KeyboardType.Password else KeyboardType.NumberPassword
         Group {
-            Field(secret, { secret = it }, if (usesPassword) "Password" else "6-digit PIN", keyboard, true)
+            Field(secret, { secret = it }, "Password", KeyboardType.Password, true)
             if (creating) {
                 Line()
-                Field(confirm, { confirm = it }, if (usesPassword) "Confirm password" else "Confirm PIN", keyboard, true)
+                Field(confirm, { confirm = it }, "Confirm password", KeyboardType.Password, true)
             }
         }
 
         ErrorText(error)
+        if (notice.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            Text(notice, color = Yellow, fontSize = 14.sp)
+        }
+        if (!creating) {
+            Spacer(Modifier.height(4.dp))
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+                LinkButton("Forgot password?", Yellow) {
+                    if (!busy) forgotPassword()
+                }
+            }
+        }
         Spacer(Modifier.height(20.dp))
 
         PrimaryButton(if (busy) "Please wait..." else "Continue", !busy) { submit() }
@@ -247,31 +253,5 @@ private fun AuthScreen(auth: FirebaseAuth, onDone: () -> Unit) {
             }
         }
         Spacer(Modifier.height(24.dp))
-    }
-}
-
-@Composable
-private fun SegmentedControl(selected: Method, onSelect: (Method) -> Unit) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(Card)
-            .padding(3.dp)
-    ) {
-        Method.values().forEach { m ->
-            val on = m == selected
-            Box(
-                Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(if (on) Yellow else Card)
-                    .tap { onSelect(m) }
-                    .padding(vertical = 10.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(m.title, color = if (on) Black else Color.White, fontWeight = FontWeight.SemiBold)
-            }
-        }
     }
 }
