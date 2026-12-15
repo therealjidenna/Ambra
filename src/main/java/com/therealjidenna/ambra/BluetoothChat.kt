@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Text
@@ -69,18 +68,35 @@ object BluetoothMesh {
     private var readerJob: Job? = null
     private var serverJob: Job? = null
 
-    var connected by mutableStateOf(false)
-        private set
-    var peerName by mutableStateOf("")
-        private set
-    var peerUid by mutableStateOf("")
-        private set
-    var peerUsername by mutableStateOf("")
-        private set
-    var statusText by mutableStateOf("Not connected")
-        private set
-    var liveMessages by mutableStateOf(listOf<BtMessage>())
-        private set
+    private val _connected = mutableStateOf(false)
+    var connected: Boolean
+        get() = _connected.value
+        private set(value) { _connected.value = value }
+
+    private val _peerName = mutableStateOf("")
+    var peerName: String
+        get() = _peerName.value
+        private set(value) { _peerName.value = value }
+
+    private val _peerUid = mutableStateOf("")
+    var peerUid: String
+        get() = _peerUid.value
+        private set(value) { _peerUid.value = value }
+
+    private val _peerUsername = mutableStateOf("")
+    var peerUsername: String
+        get() = _peerUsername.value
+        private set(value) { _peerUsername.value = value }
+
+    private val _statusText = mutableStateOf("Not connected")
+    var statusText: String
+        get() = _statusText.value
+        private set(value) { _statusText.value = value }
+
+    private val _liveMessages = mutableStateOf(listOf<BtMessage>())
+    var liveMessages: List<BtMessage>
+        get() = _liveMessages.value
+        private set(value) { _liveMessages.value = value }
 
     fun requiredPermissions(): Array<String> =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -141,7 +157,7 @@ object BluetoothMesh {
                 srv.close()
                 serverSocket = null
                 attachSocket(context, me, client, scope)
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 if (!connected) {
                     withContext(Dispatchers.Main) {
                         statusText = "Stopped listening."
@@ -167,7 +183,7 @@ object BluetoothMesh {
                 val sock = device.createRfcommSocketToServiceRecord(AMBRA_BT_UUID)
                 sock.connect()
                 attachSocket(context, me, sock, scope)
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 withContext(Dispatchers.Main) {
                     connected = false
                     statusText = "Could not connect. Make sure friend tapped 'Host / Listen'."
@@ -194,7 +210,6 @@ object BluetoothMesh {
         val input = DataInputStream(socket.inputStream)
         val output = DataOutputStream(socket.outputStream)
 
-        // Send handshake packet with our profile info
         val hello = JSONObject().apply {
             put("type", "hello")
             put("uid", me.uid)
@@ -259,7 +274,7 @@ object BluetoothMesh {
                         }
                     }
                 }
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 // Connection closed
             } finally {
                 withContext(Dispatchers.Main) {
@@ -303,7 +318,7 @@ object BluetoothMesh {
                     out.write(payload)
                     out.flush()
                 }
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 withContext(Dispatchers.Main) {
                     connected = false
                     statusText = "Send failed — connection lost."
