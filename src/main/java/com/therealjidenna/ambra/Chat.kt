@@ -6,8 +6,10 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import android.location.LocationManager
 import android.media.MediaPlayer
+import android.media.ExifInterface
 import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
@@ -48,6 +50,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.SetOptions
@@ -59,6 +62,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.text.SimpleDateFormat
@@ -136,6 +140,26 @@ private fun picture(bytes: ByteArray, sample: Int): Bitmap? {
     return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
 }
 
+/** Turns a photo upright using the rotation the camera saved, since re-saving drops that note. */
+private fun rotateForExif(original: ByteArray, bitmap: Bitmap): Bitmap {
+    val degrees = try {
+        val exif = ExifInterface(ByteArrayInputStream(original))
+        when (exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+            ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+            ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+            else -> 0f
+        }
+    } catch (e: Exception) {
+        0f
+    }
+    if (degrees == 0f) return bitmap
+    val matrix = Matrix().apply { postRotate(degrees) }
+    val turned = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+    if (turned !== bitmap) bitmap.recycle()
+    return turned
+}
+
 private fun shrinkPhoto(bytes: ByteArray): ByteArray? {
     var sample = 1
     var width = 0
@@ -162,11 +186,12 @@ private fun shrinkPhoto(bytes: ByteArray): ByteArray? {
     } else {
         raw
     }
+    val upright = rotateForExif(bytes, scaled)
     var quality = 85
     val out = ByteArrayOutputStream()
     while (quality >= 35) {
         out.reset()
-        scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
+        upright.compress(Bitmap.CompressFormat.JPEG, quality, out)
         if (out.size() <= MAX_PHOTO_BYTES) break
         quality -= 10
     }
@@ -275,6 +300,8 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
 
     // Scheduled messages state
     var schedulePickerOpen by remember { mutableStateOf(false) }
+    var attachOpen by remember { mutableStateOf(false) }
+    var cameraFile by rememberSaveable { mutableStateOf<String?>(null) }
     var scheduledItems by remember { mutableStateOf(ScheduleStore.load(context, me.uid, start.id)) }
 
     // Voice note recorder & player state
@@ -614,8 +641,11 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
         }
     }
 
-    val pickPhoto = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
-        if (uri == null || sending || blocked || !memberOfChat) return@rememberLauncherForActivityResult
+    fun sendPhotoUri(uri: Uri, tempFile: File? = null) {
+        if (sending || blocked || !memberOfChat) {
+            tempFile?.delete()
+            return
+        }
         sending = true
         status = ""
         scope.launch {
@@ -632,7 +662,39 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
             } catch (e: Exception) {
                 status = "Could not send photo. ${e.localizedMessage}"
             }
+            tempFile?.delete()
             sending = false
+        }
+    }
+
+    val pickPhoto = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+        if (uri != null) sendPhotoUri(uri)
+    }
+
+    val takePhoto = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { saved: Boolean ->
+        val path = cameraFile
+        cameraFile = null
+        if (path != null) {
+            val file = File(path)
+            if (saved && file.exists() && file.length() > 0L) {
+                sendPhotoUri(Uri.fromFile(file), file)
+            } else {
+                file.delete()
+            }
+        }
+    }
+
+    fun openCamera() {
+        if (sending || blocked || !memberOfChat) return
+        try {
+            val dir = File(context.cacheDir, "camera").apply { mkdirs() }
+            val file = File(dir, "photo_${System.currentTimeMillis()}.jpg")
+            cameraFile = file.absolutePath
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            takePhoto.launch(uri)
+        } catch (e: Exception) {
+            cameraFile = null
+            status = "Could not open the camera. ${e.localizedMessage}"
         }
     }
 
@@ -1533,6 +1595,28 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
             }
         }
 
+        if (attachOpen) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .background(Segment)
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Photo:", color = Grey, fontSize = 13.sp)
+                LinkButton("Camera", Yellow) {
+                    attachOpen = false
+                    openCamera()
+                }
+                LinkButton("Gallery", Yellow) {
+                    attachOpen = false
+                    if (!sending) pickPhoto.launch("image/*")
+                }
+                LinkButton("Close", Grey) { attachOpen = false }
+            }
+        }
+
         when {
             chat.group && !memberOfChat -> Text(
                 "You are no longer in this group.",
@@ -1554,7 +1638,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (editingMsg == null) {
-                    LinkButton("+") { if (!sending) pickPhoto.launch("image/*") }
+                    LinkButton("+") { if (!sending) attachOpen = !attachOpen }
                     Spacer(Modifier.width(8.dp))
                     LinkButton("Pin", Yellow) { if (!sending) sendCheckIn() }
                     Spacer(Modifier.width(8.dp))
