@@ -12,10 +12,19 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.MediaPlayer
+import android.media.MediaRecorder
+import android.net.Uri
 import android.os.Build
+import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -29,7 +38,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -41,12 +54,17 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.io.File
 import java.util.UUID
 
 private val AMBRA_BT_UUID: UUID = UUID.fromString("8e9f2c10-4b7a-4d3e-9a12-6c8f10293847")
 private const val AMBRA_BT_SERVICE = "AmbraOfflineChat"
+private const val MAX_BT_PHOTO_BYTES = 600_000
+private const val MAX_BT_AUDIO_BYTES = 750_000
+private val BT_REACTIONS = listOf("👍", "❤️", "😂", "😮", "🔥")
 
 data class BtPeerDevice(
     val name: String,
@@ -58,9 +76,53 @@ data class BtMessage(
     val id: String,
     val fromUid: String,
     val fromName: String,
-    val text: String,
-    val atMillis: Long
+    val kind: String = "text",
+    val text: String = "",
+    val mediaBytes: ByteArray? = null,
+    val photo: Bitmap? = null,
+    val reactions: Map<String, String> = emptyMap(),
+    val atMillis: Long = 0L
 )
+
+private fun btDecodePhoto(bytes: ByteArray, sample: Int = 2): Bitmap? {
+    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+}
+
+private fun btShrinkPhoto(bytes: ByteArray): ByteArray? {
+    var sample = 1
+    while (sample <= 16) {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        if (bounds.outWidth / sample <= 1024 && bounds.outHeight / sample <= 1024) break
+        sample *= 2
+    }
+    val raw = btDecodePhoto(bytes, sample) ?: return null
+    val longest = maxOf(raw.width, raw.height)
+    val scaled = if (longest > 1024) {
+        val ratio = 1024f / longest
+        Bitmap.createScaledBitmap(
+            raw,
+            (raw.width * ratio).toInt().coerceAtLeast(1),
+            (raw.height * ratio).toInt().coerceAtLeast(1),
+            true
+        )
+    } else {
+        raw
+    }
+    var quality = 80
+    val out = ByteArrayOutputStream()
+    while (quality >= 35) {
+        out.reset()
+        scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
+        if (out.size() <= MAX_BT_PHOTO_BYTES) break
+        quality -= 10
+    }
+    if (scaled !== raw) raw.recycle()
+    if (out.size() > MAX_BT_PHOTO_BYTES) return null
+    return out.toByteArray()
+}
 
 object BluetoothMesh {
     private var serverSocket: BluetoothServerSocket? = null
@@ -192,6 +254,16 @@ object BluetoothMesh {
         }
     }
 
+    private fun writePacket(sock: BluetoothSocket, json: JSONObject) {
+        val bytes = json.toString().toByteArray(Charsets.UTF_8)
+        val out = DataOutputStream(sock.outputStream)
+        synchronized(out) {
+            out.writeInt(bytes.size)
+            out.write(bytes)
+            out.flush()
+        }
+    }
+
     @SuppressLint("MissingPermission")
     private suspend fun attachSocket(
         context: Context,
@@ -208,25 +280,22 @@ object BluetoothMesh {
         }
 
         val input = DataInputStream(socket.inputStream)
-        val output = DataOutputStream(socket.outputStream)
 
-        val hello = JSONObject().apply {
-            put("type", "hello")
-            put("uid", me.uid)
-            put("username", me.username)
-            put("name", me.name)
-        }.toString().toByteArray(Charsets.UTF_8)
-        synchronized(output) {
-            output.writeInt(hello.size)
-            output.write(hello)
-            output.flush()
-        }
+        writePacket(
+            socket,
+            JSONObject().apply {
+                put("type", "hello")
+                put("uid", me.uid)
+                put("username", me.username)
+                put("name", me.name)
+            }
+        )
 
         readerJob = scope.launch(Dispatchers.IO) {
             try {
                 while (true) {
                     val len = input.readInt()
-                    if (len <= 0 || len > 1_000_000) break
+                    if (len <= 0 || len > 2_500_000) break
                     val buf = ByteArray(len)
                     input.readFully(buf)
                     val obj = JSONObject(String(buf, Charsets.UTF_8))
@@ -237,13 +306,35 @@ object BluetoothMesh {
                             val rName = obj.optString("name").ifBlank { rUser.ifBlank { remoteDeviceName } }
                             val chatId = offlineChatId(me.uid, rUid)
                             val saved = LocalStore.load(context, me.uid, chatId).map { s ->
-                                BtMessage(
-                                    id = s.id,
-                                    fromUid = s.from,
-                                    fromName = if (s.from == me.uid) me.name else rName,
-                                    text = String(s.data, Charsets.UTF_8),
-                                    atMillis = s.atMillis
-                                )
+                                val sender = if (s.from == me.uid) me.name else rName
+                                when (s.kind) {
+                                    "photo" -> BtMessage(
+                                        id = s.id,
+                                        fromUid = s.from,
+                                        fromName = sender,
+                                        kind = "photo",
+                                        mediaBytes = s.data,
+                                        photo = btDecodePhoto(s.data, 2),
+                                        atMillis = s.atMillis
+                                    )
+                                    "audio" -> BtMessage(
+                                        id = s.id,
+                                        fromUid = s.from,
+                                        fromName = sender,
+                                        kind = "audio",
+                                        text = "Voice note",
+                                        mediaBytes = s.data,
+                                        atMillis = s.atMillis
+                                    )
+                                    else -> BtMessage(
+                                        id = s.id,
+                                        fromUid = s.from,
+                                        fromName = sender,
+                                        kind = "text",
+                                        text = String(s.data, Charsets.UTF_8),
+                                        atMillis = s.atMillis
+                                    )
+                                }
                             }
                             withContext(Dispatchers.Main) {
                                 peerUid = rUid
@@ -256,19 +347,54 @@ object BluetoothMesh {
                             val msgId = obj.optString("id", UUID.randomUUID().toString())
                             val fromUid = obj.optString("fromUid")
                             val fromName = obj.optString("fromName", peerName)
+                            val kind = obj.optString("kind", "text")
                             val text = obj.optString("text")
+                            val mediaB64 = obj.optString("media")
                             val atMillis = obj.optLong("at", System.currentTimeMillis())
                             val chatId = offlineChatId(me.uid, fromUid.ifBlank { peerUid })
+
+                            val mediaBytes = if (mediaB64.isNotEmpty()) {
+                                runCatching { Base64.decode(mediaB64, Base64.NO_WRAP) }.getOrNull()
+                            } else {
+                                null
+                            }
+
+                            val storeBytes = mediaBytes ?: text.toByteArray(Charsets.UTF_8)
                             LocalStore.save(
                                 context,
                                 me.uid,
                                 chatId,
-                                StoredMessage(msgId, fromUid, atMillis, "text", text.toByteArray(Charsets.UTF_8))
+                                StoredMessage(msgId, fromUid, atMillis, kind, storeBytes)
                             )
-                            val incoming = BtMessage(msgId, fromUid, fromName, text, atMillis)
+                            val bmp = if (kind == "photo" && mediaBytes != null) btDecodePhoto(mediaBytes, 2) else null
+                            val incoming = BtMessage(
+                                id = msgId,
+                                fromUid = fromUid,
+                                fromName = fromName,
+                                kind = kind,
+                                text = if (kind == "audio") "Voice note" else text,
+                                mediaBytes = mediaBytes,
+                                photo = bmp,
+                                atMillis = atMillis
+                            )
                             withContext(Dispatchers.Main) {
                                 if (liveMessages.none { it.id == msgId }) {
                                     liveMessages = liveMessages + incoming
+                                }
+                            }
+                        }
+                        "react" -> {
+                            val msgId = obj.optString("msgId")
+                            val fromUid = obj.optString("fromUid")
+                            val emoji = obj.optString("emoji")
+                            withContext(Dispatchers.Main) {
+                                liveMessages = liveMessages.map { m ->
+                                    if (m.id != msgId) m
+                                    else {
+                                        val next = if (emoji.isEmpty()) m.reactions - fromUid
+                                        else m.reactions + (fromUid to emoji)
+                                        m.copy(reactions = next)
+                                    }
                                 }
                             }
                         }
@@ -285,21 +411,47 @@ object BluetoothMesh {
         }
     }
 
-    fun sendMessage(context: Context, me: Me, text: String, scope: CoroutineScope) {
-        val sock = activeSocket ?: return
+    fun sendText(context: Context, me: Me, text: String, scope: CoroutineScope) {
         val clean = text.trim()
         if (clean.isEmpty()) return
+        sendPacket(context, me, "text", clean, null, scope)
+    }
+
+    fun sendMedia(context: Context, me: Me, kind: String, bytes: ByteArray, scope: CoroutineScope) {
+        sendPacket(context, me, kind, if (kind == "audio") "Voice note" else "", bytes, scope)
+    }
+
+    private fun sendPacket(
+        context: Context,
+        me: Me,
+        kind: String,
+        text: String,
+        mediaBytes: ByteArray?,
+        scope: CoroutineScope
+    ) {
+        val sock = activeSocket ?: return
         val msgId = UUID.randomUUID().toString()
         val now = System.currentTimeMillis()
         val chatId = offlineChatId(me.uid, peerUid)
+        val storeBytes = mediaBytes ?: text.toByteArray(Charsets.UTF_8)
 
         LocalStore.save(
             context,
             me.uid,
             chatId,
-            StoredMessage(msgId, me.uid, now, "text", clean.toByteArray(Charsets.UTF_8))
+            StoredMessage(msgId, me.uid, now, kind, storeBytes)
         )
-        val outgoing = BtMessage(msgId, me.uid, me.name, clean, now)
+        val bmp = if (kind == "photo" && mediaBytes != null) btDecodePhoto(mediaBytes, 2) else null
+        val outgoing = BtMessage(
+            id = msgId,
+            fromUid = me.uid,
+            fromName = me.name,
+            kind = kind,
+            text = text,
+            mediaBytes = mediaBytes,
+            photo = bmp,
+            atMillis = now
+        )
         liveMessages = liveMessages + outgoing
 
         scope.launch(Dispatchers.IO) {
@@ -309,15 +461,14 @@ object BluetoothMesh {
                     put("id", msgId)
                     put("fromUid", me.uid)
                     put("fromName", me.name)
-                    put("text", clean)
+                    put("kind", kind)
+                    put("text", text)
+                    if (mediaBytes != null) {
+                        put("media", Base64.encodeToString(mediaBytes, Base64.NO_WRAP))
+                    }
                     put("at", now)
-                }.toString().toByteArray(Charsets.UTF_8)
-                val out = DataOutputStream(sock.outputStream)
-                synchronized(out) {
-                    out.writeInt(payload.size)
-                    out.write(payload)
-                    out.flush()
                 }
+                writePacket(sock, payload)
             } catch (_: Exception) {
                 withContext(Dispatchers.Main) {
                     connected = false
@@ -325,6 +476,39 @@ object BluetoothMesh {
                 }
             }
         }
+    }
+
+    fun toggleReaction(me: Me, msgId: String, emoji: String, scope: CoroutineScope) {
+        val target = liveMessages.firstOrNull { it.id == msgId } ?: return
+        val current = target.reactions[me.uid]
+        val nextEmoji = if (current == emoji) "" else emoji
+        liveMessages = liveMessages.map { m ->
+            if (m.id != msgId) m
+            else {
+                val updated = if (nextEmoji.isEmpty()) m.reactions - me.uid else m.reactions + (me.uid to nextEmoji)
+                m.copy(reactions = updated)
+            }
+        }
+        val sock = activeSocket ?: return
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                writePacket(
+                    sock,
+                    JSONObject().apply {
+                        put("type", "react")
+                        put("msgId", msgId)
+                        put("fromUid", me.uid)
+                        put("emoji", nextEmoji)
+                    }
+                )
+            }
+        }
+    }
+
+    fun deleteLocalMessage(context: Context, me: Me, msgId: String) {
+        val chatId = offlineChatId(me.uid, peerUid)
+        LocalStore.remove(context, me.uid, chatId, msgId)
+        liveMessages = liveMessages.filterNot { it.id == msgId }
     }
 
     private fun offlineChatId(myUid: String, otherUid: String): String {
@@ -354,16 +538,138 @@ object BluetoothMesh {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @SuppressLint("MissingPermission")
 @Composable
 fun BluetoothScreen(me: Me, onBack: () -> Unit) {
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     var hasPerms by remember { mutableStateOf(BluetoothMesh.hasPermissions(context)) }
     var devices by remember { mutableStateOf(listOf<BtPeerDevice>()) }
     var scanning by remember { mutableStateOf(false) }
     var draft by remember { mutableStateOf("") }
+    var note by remember { mutableStateOf("") }
+    var selectedMsg by remember { mutableStateOf<BtMessage?>(null) }
+
+    // Voice note recorder & player state
+    var recording by remember { mutableStateOf(false) }
+    var recorder by remember { mutableStateOf<MediaRecorder?>(null) }
+    var recordFile by remember { mutableStateOf<File?>(null) }
+    var playingMsgId by remember { mutableStateOf<String?>(null) }
+    var player by remember { mutableStateOf<MediaPlayer?>(null) }
+
     val listState = rememberLazyListState()
+
+    fun stopPlayback() {
+        runCatching {
+            player?.stop()
+            player?.release()
+        }
+        player = null
+        playingMsgId = null
+    }
+
+    fun playAudio(msg: BtMessage) {
+        val bytes = msg.mediaBytes ?: return
+        if (playingMsgId == msg.id) {
+            stopPlayback()
+            return
+        }
+        stopPlayback()
+        try {
+            val temp = File.createTempFile("ambra_bt_play_", ".m4a", context.cacheDir)
+            temp.writeBytes(bytes)
+            val mp = MediaPlayer().apply {
+                setDataSource(temp.absolutePath)
+                prepare()
+                start()
+                setOnCompletionListener {
+                    runCatching { release() }
+                    runCatching { temp.delete() }
+                    player = null
+                    playingMsgId = null
+                }
+            }
+            player = mp
+            playingMsgId = msg.id
+        } catch (_: Exception) {
+            note = "Could not play voice note."
+            playingMsgId = null
+        }
+    }
+
+    fun startRecording() {
+        if (recording) return
+        note = ""
+        try {
+            val outFile = File.createTempFile("ambra_bt_voice_", ".m4a", context.cacheDir)
+            @Suppress("DEPRECATION")
+            val mr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                MediaRecorder(context)
+            } else {
+                MediaRecorder()
+            }.apply {
+                setAudioSource(MediaRecorder.AudioSource.MIC)
+                setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                setOutputFile(outFile.absolutePath)
+                prepare()
+                start()
+            }
+            recorder = mr
+            recordFile = outFile
+            recording = true
+        } catch (_: Exception) {
+            note = "Could not start recording."
+            recording = false
+        }
+    }
+
+    fun stopAndSendRecording() {
+        if (!recording) return
+        recording = false
+        val mr = recorder
+        val file = recordFile
+        recorder = null
+        recordFile = null
+        runCatching {
+            mr?.stop()
+            mr?.release()
+        }
+        if (file == null || !file.exists()) return
+        scope.launch {
+            val bytes = withContext(Dispatchers.IO) { file.readBytes() }
+            file.delete()
+            if (bytes.isEmpty() || bytes.size > MAX_BT_AUDIO_BYTES) {
+                note = "Voice note too long or empty."
+            } else {
+                BluetoothMesh.sendMedia(context, me, "audio", bytes, scope)
+            }
+        }
+    }
+
+    val audioPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) startRecording() else note = "Microphone permission needed."
+    }
+
+    val pickPhoto = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        note = ""
+        scope.launch {
+            val raw = withContext(Dispatchers.IO) {
+                context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            }
+            val jpeg = withContext(Dispatchers.Default) { raw?.let { btShrinkPhoto(it) } }
+            if (jpeg == null) {
+                note = "Photo too large for Bluetooth."
+            } else {
+                BluetoothMesh.sendMedia(context, me, "photo", jpeg, scope)
+            }
+        }
+    }
 
     val permLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -422,6 +728,12 @@ fun BluetoothScreen(me: Me, onBack: () -> Unit) {
         }
         context.registerReceiver(receiver, filter)
         onDispose {
+            stopPlayback()
+            runCatching {
+                recorder?.stop()
+                recorder?.release()
+            }
+            recordFile?.delete()
             runCatching { context.unregisterReceiver(receiver) }
             runCatching { BluetoothMesh.adapter(context)?.cancelDiscovery() }
         }
@@ -451,6 +763,7 @@ fun BluetoothScreen(me: Me, onBack: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             LinkButton("Back") {
+                stopPlayback()
                 BluetoothMesh.disconnect()
                 onBack()
             }
@@ -473,7 +786,10 @@ fun BluetoothScreen(me: Me, onBack: () -> Unit) {
                 )
             }
             if (BluetoothMesh.connected) {
-                LinkButton("Disconnect", Red) { BluetoothMesh.disconnect() }
+                LinkButton("Disconnect", Red) {
+                    stopPlayback()
+                    BluetoothMesh.disconnect()
+                }
             }
         }
 
@@ -503,23 +819,16 @@ fun BluetoothScreen(me: Me, onBack: () -> Unit) {
             ) {
                 Spacer(Modifier.height(16.dp))
                 Text(
-                    "Chat directly phone-to-phone over Bluetooth with no internet required. One person taps Host, and the other taps a device below.",
+                    "Chat, share photos & voice notes directly phone-to-phone over Bluetooth with no internet required.",
                     color = Grey,
                     fontSize = 14.sp
                 )
                 Spacer(Modifier.height(16.dp))
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Box(Modifier.weight(1f)) {
-                        PrimaryButton("Host / Listen", true) {
-                            val intent = Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE).apply {
-                                putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 300)
-                            }
-                            discoverableLauncher.launch(intent)
-                        }
+                PrimaryButton("Host / Listen", true) {
+                    val intent = Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE).apply {
+                        putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 300)
                     }
+                    discoverableLauncher.launch(intent)
                 }
                 Spacer(Modifier.height(8.dp))
                 LinkButton(if (scanning) "Scanning nearby..." else "Scan for nearby phones", Yellow) {
@@ -562,6 +871,50 @@ fun BluetoothScreen(me: Me, onBack: () -> Unit) {
                 }
             }
         } else {
+            val activeAction = selectedMsg
+            if (activeAction != null) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(Segment)
+                        .padding(horizontal = 20.dp, vertical = 10.dp)
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        BT_REACTIONS.forEach { emoji ->
+                            Text(
+                                emoji,
+                                fontSize = 22.sp,
+                                modifier = Modifier.tap {
+                                    BluetoothMesh.toggleReaction(me, activeAction.id, emoji, scope)
+                                    selectedMsg = null
+                                }
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (activeAction.text.isNotEmpty() && activeAction.kind == "text") {
+                            LinkButton("Copy", Yellow) {
+                                clipboard.setText(AnnotatedString(activeAction.text))
+                                selectedMsg = null
+                            }
+                            Spacer(Modifier.width(16.dp))
+                        }
+                        LinkButton("Delete", Red) {
+                            if (playingMsgId == activeAction.id) stopPlayback()
+                            BluetoothMesh.deleteLocalMessage(context, me, activeAction.id)
+                            selectedMsg = null
+                        }
+                        Spacer(Modifier.width(16.dp))
+                        LinkButton("Close", Grey) { selectedMsg = null }
+                    }
+                }
+            }
+
             LazyColumn(
                 state = listState,
                 modifier = Modifier
@@ -582,16 +935,76 @@ fun BluetoothScreen(me: Me, onBack: () -> Unit) {
                                 .widthIn(max = 280.dp)
                                 .clip(RoundedCornerShape(16.dp))
                                 .background(if (mine) Yellow else Card)
-                                .padding(12.dp)
+                                .combinedClickable(
+                                    onClick = { if (msg.kind == "audio") playAudio(msg) },
+                                    onLongClick = { selectedMsg = msg }
+                                )
+                                .padding(if (msg.photo != null) 6.dp else 12.dp)
                         ) {
-                            Text(
-                                msg.text,
-                                color = if (mine) Black else Color.White,
-                                fontSize = 16.sp
-                            )
+                            Column {
+                                val bmp = msg.photo
+                                if (bmp != null) {
+                                    Image(
+                                        bitmap = bmp.asImageBitmap(),
+                                        contentDescription = "Bluetooth Photo",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(max = 260.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                    )
+                                }
+                                if (msg.kind == "audio") {
+                                    val isPlaying = playingMsgId == msg.id
+                                    Text(
+                                        if (isPlaying) "Stop voice note" else "Play voice note",
+                                        color = if (mine) Black else Color.White,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                } else if (msg.text.isNotEmpty()) {
+                                    Text(
+                                        msg.text,
+                                        color = if (mine) Black else Color.White,
+                                        fontSize = 16.sp
+                                    )
+                                }
+                            }
+                        }
+                        if (msg.reactions.isNotEmpty()) {
+                            val grouped = msg.reactions.values.groupingBy { it }.eachCount()
+                            Row(
+                                modifier = Modifier.padding(top = 3.dp, start = 4.dp, end = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                grouped.forEach { (emoji, count) ->
+                                    Box(
+                                        Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(Segment)
+                                            .tap { BluetoothMesh.toggleReaction(me, msg.id, emoji, scope) }
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            if (count > 1) "$emoji $count" else emoji,
+                                            color = Color.White,
+                                            fontSize = 12.sp
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
+            }
+
+            if (note.isNotEmpty()) {
+                Text(
+                    note,
+                    color = Red,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                )
             }
 
             Row(
@@ -601,6 +1014,17 @@ fun BluetoothScreen(me: Me, onBack: () -> Unit) {
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                LinkButton("+") { pickPhoto.launch("image/*") }
+                Spacer(Modifier.width(8.dp))
+                LinkButton(if (recording) "Stop" else "Mic", if (recording) Red else Yellow) {
+                    if (recording) stopAndSendRecording()
+                    else if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                        startRecording()
+                    } else {
+                        audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    }
+                }
+                Spacer(Modifier.width(8.dp))
                 BasicTextField(
                     value = draft,
                     onValueChange = { draft = it },
@@ -619,7 +1043,7 @@ fun BluetoothScreen(me: Me, onBack: () -> Unit) {
                 Spacer(Modifier.width(8.dp))
                 LinkButton("Send") {
                     if (draft.isNotBlank()) {
-                        BluetoothMesh.sendMessage(context, me, draft, scope)
+                        BluetoothMesh.sendText(context, me, draft, scope)
                         draft = ""
                     }
                 }
