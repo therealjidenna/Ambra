@@ -1,7 +1,13 @@
 package com.therealjidenna.ambra
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
 import android.util.Base64
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -16,6 +22,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -37,6 +45,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import java.io.ByteArrayOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -46,8 +55,16 @@ import kotlin.coroutines.resumeWithException
 /* ---------- Shared data ---------- */
 
 const val MAX_GROUP = 20
+private const val MAX_AVATAR_BYTES = 140_000
 
-data class Me(val uid: String, val username: String, val name: String)
+data class Me(
+    val uid: String,
+    val username: String,
+    val name: String,
+    val bio: String = "",
+    val statusNote: String = "Available",
+    val avatarB64: String = ""
+)
 
 data class Person(val uid: String, val username: String, val name: String)
 
@@ -104,6 +121,86 @@ private fun longMap(value: Any?): Map<String, Long> =
         } ?: return@mapNotNull null
         key to millis
     }.toMap()
+
+private fun decodeAvatarBitmap(b64: String): Bitmap? {
+    if (b64.isBlank()) return null
+    return runCatching {
+        val bytes = Base64.decode(b64, Base64.NO_WRAP)
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+    }.getOrNull()
+}
+
+private fun encodeAvatarBitmap(rawBytes: ByteArray): String? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+    var sample = 1
+    while (bounds.outWidth / sample > 512 || bounds.outHeight / sample > 512) {
+        sample *= 2
+    }
+    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+    val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, opts) ?: return null
+    val side = minOf(decoded.width, decoded.height)
+    val startX = ((decoded.width - side) / 2).coerceAtLeast(0)
+    val startY = ((decoded.height - side) / 2).coerceAtLeast(0)
+    val cropped = Bitmap.createBitmap(decoded, startX, startY, side, side)
+    val targetSide = minOf(side, 256)
+    val scaled = if (side > targetSide) {
+        Bitmap.createScaledBitmap(cropped, targetSide, targetSide, true)
+    } else {
+        cropped
+    }
+    if (scaled !== cropped) cropped.recycle()
+    if (decoded !== scaled && decoded !== cropped) decoded.recycle()
+
+    var quality = 80
+    val out = ByteArrayOutputStream()
+    while (quality >= 35) {
+        out.reset()
+        scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
+        if (out.size() <= MAX_AVATAR_BYTES) break
+        quality -= 10
+    }
+    scaled.recycle()
+    if (out.size() > MAX_AVATAR_BYTES) return null
+    return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+}
+
+@Composable
+private fun AvatarBadge(
+    label: String,
+    avatarB64: String,
+    sizeDp: Int = 42
+) {
+    val bmp = remember(avatarB64) { decodeAvatarBitmap(avatarB64) }
+    val initial = label.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "?"
+    if (bmp != null) {
+        Image(
+            bitmap = bmp.asImageBitmap(),
+            contentDescription = "Avatar",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .size(sizeDp.dp)
+                .clip(CircleShape)
+        )
+    } else {
+        Box(
+            Modifier
+                .size(sizeDp.dp)
+                .clip(CircleShape)
+                .background(Segment),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                initial,
+                color = Yellow,
+                fontSize = (sizeDp * 0.42f).sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+    }
+}
 
 fun convoFrom(doc: DocumentSnapshot) = Convo(
     id = doc.id,
@@ -178,20 +275,37 @@ private suspend fun claim(user: FirebaseUser, username: String): Me {
     val publicKey = withContext(Dispatchers.Default) { Crypto.publicKey(user.uid) }
     val entry = db().collection("usernames").document(username)
     val profile = db().collection("users").document(user.uid)
+    var bio = ""
+    var statusNote = "Available"
+    var avatarB64 = ""
     val claimed = withTimeout(20_000) {
         db().runTransaction { transaction ->
+            val existingProfile = transaction.get(profile)
+            bio = existingProfile.getString("bio").orEmpty()
+            statusNote = existingProfile.getString("statusNote").orEmpty().ifBlank { "Available" }
+            avatarB64 = existingProfile.getString("avatarB64").orEmpty()
+
             val owner = transaction.get(entry).getString("uid")
             if (owner != null && owner != user.uid) {
                 false
             } else {
                 transaction.set(entry, mapOf("uid" to user.uid, "name" to name, "publicKey" to publicKey))
-                transaction.set(profile, mapOf("name" to name, "username" to username), SetOptions.merge())
+                val mergedName = existingProfile.getString("name").orEmpty().ifBlank { name }
+                transaction.set(
+                    profile,
+                    mapOf(
+                        "name" to mergedName,
+                        "username" to username,
+                        "statusNote" to statusNote
+                    ),
+                    SetOptions.merge()
+                )
                 true
             }
         }.await()
     }
     if (!claimed) throw UsernameTaken()
-    return Me(user.uid, username, name)
+    return Me(user.uid, username, name, bio, statusNote, avatarB64)
 }
 
 @Composable
@@ -421,7 +535,7 @@ fun HomeScreen(auth: FirebaseAuth, user: FirebaseUser, onSignedOut: () -> Unit) 
                 auth = auth,
                 user = user,
                 me = current,
-                onNameUpdated = { updated -> me = updated },
+                onProfileUpdated = { updated -> me = updated },
                 onBack = { showAccount = false },
                 onSignedOut = onSignedOut
             )
@@ -451,6 +565,7 @@ private fun ChatListScreen(
     var busy by remember { mutableStateOf(false) }
     var chats by remember { mutableStateOf(listOf<Convo>()) }
     var previews by remember { mutableStateOf(mapOf<String, String>()) }
+    var avatars by remember { mutableStateOf(mapOf<String, String>()) }
     val scope = rememberCoroutineScope()
 
     DisposableEffect(me.uid) {
@@ -468,7 +583,19 @@ private fun ChatListScreen(
         onDispose { listener.remove() }
     }
 
-    LaunchedEffect(chats, me.uid) {
+    LaunchedEffect(chats, me.uid, me.avatarB64) {
+        val otherUids = chats.filterNot { it.group }.map { it.other(me.uid) }.filter { it.isNotEmpty() }.distinct()
+        val loadedAvatars = mutableMapOf<String, String>()
+        if (me.avatarB64.isNotEmpty()) loadedAvatars[me.uid] = me.avatarB64
+        for (uid in otherUids) {
+            runCatching {
+                val doc = db().collection("users").document(uid).get().await()
+                val av = doc.getString("avatarB64").orEmpty()
+                if (av.isNotEmpty()) loadedAvatars[uid] = av
+            }
+        }
+        avatars = loadedAvatars
+
         val computed = withContext(Dispatchers.Default) {
             chats.associate { chat ->
                 val text = decryptPreviewText(me.uid, chat)
@@ -522,8 +649,17 @@ private fun ChatListScreen(
             LinkButton("Bluetooth", onClick = onBluetooth)
             LinkButton("New group", onClick = onNewGroup)
         }
-        Title("Chats")
-        Subtitle("@${me.username}")
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            AvatarBadge(label = me.name, avatarB64 = me.avatarB64, sizeDp = 44)
+            Spacer(Modifier.width(12.dp))
+            Column {
+                Title("Chats")
+                Subtitle("@${me.username}  •  ${me.statusNote.ifBlank { "Available" }}")
+            }
+        }
         Spacer(Modifier.height(16.dp))
         Group { Field(search, { search = it }, "Friend's username") }
         LinkButton(if (busy) "Searching..." else "Start chat") { if (!busy) find() }
@@ -549,6 +685,8 @@ private fun ChatListScreen(
                         ?: if (chat.group) "Group  •  ${chat.members.size} members"
                         else "@${chat.usernames[chat.other(me.uid)].orEmpty()}"
                     val timeText = formatPreviewTime(chat.updatedAtMillis)
+                    val peerId = if (chat.group) chat.groupName else chat.other(me.uid)
+                    val peerAvatar = if (chat.group) "" else avatars[peerId].orEmpty()
 
                     Row(
                         Modifier
@@ -557,6 +695,12 @@ private fun ChatListScreen(
                             .padding(vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        AvatarBadge(
+                            label = chat.title(me.uid),
+                            avatarB64 = peerAvatar,
+                            sizeDp = 42
+                        )
+                        Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Row(
                                 Modifier.fillMaxWidth(),
@@ -714,14 +858,16 @@ private fun NewGroupScreen(me: Me, onBack: () -> Unit, onCreated: (Convo) -> Uni
     }
 }
 
-/* ---------- Account ---------- */
+/* ---------- Account & Profile ---------- */
+
+private val STATUS_PRESETS = listOf("Available", "Busy", "Offline / Low data", "In transit")
 
 @Composable
 private fun AccountScreen(
     auth: FirebaseAuth,
     user: FirebaseUser,
     me: Me,
-    onNameUpdated: (Me) -> Unit,
+    onProfileUpdated: (Me) -> Unit,
     onBack: () -> Unit,
     onSignedOut: () -> Unit
 ) {
@@ -731,6 +877,9 @@ private fun AccountScreen(
     var clearedNote by remember { mutableStateOf("") }
     var editingName by remember { mutableStateOf(false) }
     var draftName by remember { mutableStateOf(me.name) }
+    var draftBio by remember { mutableStateOf(me.bio) }
+    var draftStatus by remember { mutableStateOf(me.statusNote.ifBlank { "Available" }) }
+    var avatarB64 by remember { mutableStateOf(me.avatarB64) }
     var nameNote by remember { mutableStateOf("") }
     var savingName by remember { mutableStateOf(false) }
     var blockedIds by remember { mutableStateOf(listOf<String>()) }
@@ -742,6 +891,30 @@ private fun AccountScreen(
     val scope = rememberCoroutineScope()
     val usesPassword = methodOf(user) == Method.EMAIL
     val label = if (usesPassword) "Password" else "PIN"
+
+    val pickAvatar = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        nameNote = ""
+        scope.launch {
+            val raw = withContext(Dispatchers.IO) {
+                context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            }
+            val encoded = withContext(Dispatchers.Default) { raw?.let { encodeAvatarBitmap(it) } }
+            if (encoded == null) {
+                nameNote = "Image too large or unreadable."
+            } else {
+                avatarB64 = encoded
+                runCatching {
+                    db().collection("users").document(me.uid)
+                        .set(mapOf("avatarB64" to encoded), SetOptions.merge()).await()
+                    onProfileUpdated(me.copy(avatarB64 = encoded))
+                    nameNote = "Avatar updated."
+                }.onFailure {
+                    nameNote = "Could not save avatar."
+                }
+            }
+        }
+    }
 
     DisposableEffect(me.uid) {
         val sub = db().collection("users").document(me.uid).collection("blocked")
@@ -768,9 +941,11 @@ private fun AccountScreen(
         blockedPeople = loaded
     }
 
-    fun saveName() {
-        val clean = draftName.trim()
-        if (clean.isEmpty()) {
+    fun saveProfileDetails() {
+        val cleanName = draftName.trim()
+        val cleanBio = draftBio.trim()
+        val cleanStatus = draftStatus.trim().ifBlank { "Available" }
+        if (cleanName.isEmpty()) {
             nameNote = "Enter your name."
             return
         }
@@ -778,21 +953,47 @@ private fun AccountScreen(
         nameNote = ""
         scope.launch {
             try {
-                val req = UserProfileChangeRequest.Builder().setDisplayName(clean).build()
+                val req = UserProfileChangeRequest.Builder().setDisplayName(cleanName).build()
                 user.updateProfile(req).await()
                 withTimeout(20_000) {
                     db().collection("users").document(me.uid)
-                        .set(mapOf("name" to clean), SetOptions.merge()).await()
+                        .set(
+                            mapOf(
+                                "name" to cleanName,
+                                "bio" to cleanBio,
+                                "statusNote" to cleanStatus,
+                                "avatarB64" to avatarB64
+                            ),
+                            SetOptions.merge()
+                        ).await()
                     db().collection("usernames").document(me.username)
-                        .set(mapOf("name" to clean), SetOptions.merge()).await()
+                        .set(mapOf("name" to cleanName), SetOptions.merge()).await()
                 }
-                onNameUpdated(me.copy(name = clean))
+                val updated = me.copy(
+                    name = cleanName,
+                    bio = cleanBio,
+                    statusNote = cleanStatus,
+                    avatarB64 = avatarB64
+                )
+                onProfileUpdated(updated)
                 editingName = false
-                nameNote = "Name updated."
+                nameNote = "Profile saved."
             } catch (e: Exception) {
-                nameNote = "Could not update name. ${e.localizedMessage}"
+                nameNote = "Could not update profile. ${e.localizedMessage}"
             }
             savingName = false
+        }
+    }
+
+    fun removeAvatar() {
+        avatarB64 = ""
+        scope.launch {
+            runCatching {
+                db().collection("users").document(me.uid)
+                    .set(mapOf("avatarB64" to ""), SetOptions.merge()).await()
+                onProfileUpdated(me.copy(avatarB64 = ""))
+                nameNote = "Avatar removed."
+            }
         }
     }
 
@@ -841,27 +1042,93 @@ private fun AccountScreen(
     ) {
         Spacer(Modifier.height(12.dp))
         LinkButton("Back", onClick = onBack)
-        Title("Account")
-        Subtitle("${me.name}  •  @${me.username}")
-        Subtitle(shownId(user))
+        Title("Account & Profile")
+        Spacer(Modifier.height(10.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            AvatarBadge(label = me.name, avatarB64 = avatarB64, sizeDp = 56)
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Text(me.name, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                Text("@${me.username}  •  ${draftStatus}", color = Yellow, fontSize = 13.sp)
+                Text(shownId(user), color = Grey, fontSize = 12.sp)
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            LinkButton("Change photo") { pickAvatar.launch("image/*") }
+            if (avatarB64.isNotEmpty()) {
+                Spacer(Modifier.width(20.dp))
+                LinkButton("Remove photo", Red) { removeAvatar() }
+            }
+        }
+        if (draftBio.isNotEmpty() && !editingName) {
+            Spacer(Modifier.height(4.dp))
+            Text(draftBio, color = Grey, fontSize = 14.sp)
+        }
+
+        Spacer(Modifier.height(10.dp))
+        Text("Status", color = Grey, fontSize = 14.sp)
+        Spacer(Modifier.height(6.dp))
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            STATUS_PRESETS.forEach { preset ->
+                val active = preset == draftStatus
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (active) Yellow else Card)
+                        .tap {
+                            draftStatus = preset
+                            scope.launch {
+                                runCatching {
+                                    db().collection("users").document(me.uid)
+                                        .set(mapOf("statusNote" to preset), SetOptions.merge()).await()
+                                    onProfileUpdated(me.copy(statusNote = preset))
+                                }
+                            }
+                        }
+                        .padding(vertical = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        preset.substringBefore(" "),
+                        color = if (active) Black else Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
 
         if (editingName) {
             Spacer(Modifier.height(12.dp))
             Group { Field(draftName, { if (it.length <= 40) draftName = it }, "Your name") }
+            Spacer(Modifier.height(8.dp))
+            Group { Field(draftBio, { if (it.length <= 120) draftBio = it }, "Bio / about") }
+            Spacer(Modifier.height(8.dp))
+            Group { Field(draftStatus, { if (it.length <= 30) draftStatus = it }, "Status") }
             Row {
-                LinkButton(if (savingName) "Saving..." else "Save name", Yellow) {
-                    if (!savingName) saveName()
+                LinkButton(if (savingName) "Saving..." else "Save profile", Yellow) {
+                    if (!savingName) saveProfileDetails()
                 }
                 Spacer(Modifier.width(20.dp))
                 LinkButton("Cancel", Grey) {
                     editingName = false
                     draftName = me.name
+                    draftBio = me.bio
+                    draftStatus = me.statusNote.ifBlank { "Available" }
                     nameNote = ""
                 }
             }
         } else {
-            LinkButton("Edit name") {
+            LinkButton("Edit profile (name & bio)") {
                 draftName = me.name
+                draftBio = me.bio
+                draftStatus = me.statusNote.ifBlank { "Available" }
                 nameNote = ""
                 editingName = true
             }
