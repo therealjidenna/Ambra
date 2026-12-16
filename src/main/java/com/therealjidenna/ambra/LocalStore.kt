@@ -16,7 +16,8 @@ class StoredMessage(
     val atMillis: Long,
     val kind: String,
     val data: ByteArray,
-    val expiresAtMillis: Long = 0L
+    val expiresAtMillis: Long = 0L,
+    val replyTo: String = ""
 )
 
 object LocalStore {
@@ -76,7 +77,7 @@ object LocalStore {
                 val wrappedKey = obj.getString("key")
                 val plain = Crypto.decrypt(uid, iv, bodyFile.readBytes(), wrappedKey) ?: continue
                 keptJson.put(obj)
-                out.add(StoredMessage(id, from, at, kind, plain, exp))
+                out.add(StoredMessage(id, from, at, kind, plain, exp, obj.optString("reply", "")))
             }
             if (changed) file.writeText(keptJson.toString())
             out.sortedBy { it.atMillis }
@@ -116,6 +117,7 @@ object LocalStore {
             put("iv", sealed.iv)
             put("key", wrapped)
             put("exp", message.expiresAtMillis)
+            put("reply", message.replyTo)
         }
         nextArray.put(entry)
         index.writeText(nextArray.toString())
