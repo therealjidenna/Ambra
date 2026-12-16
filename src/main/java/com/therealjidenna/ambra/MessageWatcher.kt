@@ -24,6 +24,10 @@ import kotlinx.coroutines.launch
 object AppState {
     @Volatile
     var foreground = false
+
+    /** The chat that is open on screen right now, or empty. */
+    @Volatile
+    var openChat = ""
 }
 
 /**
@@ -142,7 +146,7 @@ class MessageWatcher : Service() {
             if (updated <= lastNotified) continue
             editor.putLong("n_${chat.id}", updated)
 
-            if (silent || AppState.foreground) continue
+            if (silent || (AppState.foreground && AppState.openChat == chat.id)) continue
             if (!AppSettings.notifications(this) || ChatPrefs.isMuted(this, uid, chat.id)) continue
             if (chat.lastBody.isEmpty() || chat.lastIv.isEmpty()) continue
             if (chat.lastSender in blocked) continue
@@ -199,6 +203,22 @@ class MessageWatcher : Service() {
         private const val MESSAGE_CHANNEL = "ambra_messages"
         private const val WATCH_CHANNEL = "ambra_watch"
         private const val WATCH_ID = 7001
+
+        /** Shows a sample notification so you can check alerts work on this phone. */
+        fun test(context: Context) {
+            val manager = context.getSystemService(NotificationManager::class.java)
+            manager.createNotificationChannel(
+                NotificationChannel(MESSAGE_CHANNEL, "Messages", NotificationManager.IMPORTANCE_HIGH)
+            )
+            val note = Notification.Builder(context, MESSAGE_CHANNEL)
+                .setSmallIcon(android.R.drawable.stat_notify_chat)
+                .setContentTitle("Ambra")
+                .setContentText("Notifications are working on this phone.")
+                .setAutoCancel(true)
+                .setColor(0xFFFFD60A.toInt())
+                .build()
+            manager.notify("test", 2, note)
+        }
 
         /** Starts the watcher. Call this while Ambra is on screen and someone is signed in. */
         fun start(context: Context) {
