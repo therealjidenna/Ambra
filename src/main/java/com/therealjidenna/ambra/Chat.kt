@@ -35,6 +35,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -291,6 +292,8 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
     var menuOpen by remember { mutableStateOf(false) }
     var confirmLeave by remember { mutableStateOf(false) }
     var confirmBlock by remember { mutableStateOf(false) }
+    var reporting by remember { mutableStateOf(false) }
+    var reportNote by remember { mutableStateOf("") }
     var renamingGroup by remember { mutableStateOf(false) }
     var newGroupName by remember { mutableStateOf(start.groupName) }
     var addingMember by remember { mutableStateOf(false) }
@@ -691,6 +694,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
             val file = File(dir, "photo_${System.currentTimeMillis()}.jpg")
             cameraFile = file.absolutePath
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            AppLock.expectReturn()
             takePhoto.launch(uri)
         } catch (e: Exception) {
             cameraFile = null
@@ -1129,6 +1133,29 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
         }
     }
 
+    fun sendReport(reason: String) {
+        scope.launch {
+            try {
+                withTimeout(20_000) {
+                    db().collection("reports").add(
+                        mapOf(
+                            "reporter" to me.uid,
+                            "reported" to otherUid,
+                            "reportedUsername" to otherUsername,
+                            "chatId" to chat.id,
+                            "reason" to reason,
+                            "createdAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+                reporting = false
+                reportNote = "Thanks. Your report was sent. You can also block this user."
+            } catch (e: Exception) {
+                reportNote = "Could not send the report. ${e.localizedMessage}"
+            }
+        }
+    }
+
     fun toggleBlock() {
         if (otherUid.isEmpty()) return
         scope.launch {
@@ -1327,6 +1354,21 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                         LinkButton(if (blocked) "Unblock user" else "Block user", Red) {
                             confirmBlock = true
                         }
+                    }
+                    if (reporting) {
+                        Text("Report @$otherUsername for:", color = Color.White, fontSize = 15.sp)
+                        listOf("Spam", "Harassment or threats", "Fake account", "Something else").forEach { reason ->
+                            LinkButton(reason, Yellow) { sendReport(reason) }
+                        }
+                        LinkButton("Cancel") { reporting = false }
+                    } else {
+                        LinkButton("Report user", Red) {
+                            reportNote = ""
+                            reporting = true
+                        }
+                    }
+                    if (reportNote.isNotEmpty()) {
+                        Text(reportNote, color = Yellow, fontSize = 13.sp)
                     }
                 }
                 if (chat.group && memberOfChat) {
@@ -1611,7 +1653,10 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                 }
                 LinkButton("Gallery", Yellow) {
                     attachOpen = false
-                    if (!sending) pickPhoto.launch("image/*")
+                    if (!sending) {
+                        AppLock.expectReturn()
+                        pickPhoto.launch("image/*")
+                    }
                 }
                 LinkButton("Close", Grey) { attachOpen = false }
             }
