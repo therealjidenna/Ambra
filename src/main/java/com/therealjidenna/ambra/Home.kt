@@ -6,6 +6,7 @@ import android.net.Uri
 import android.content.Intent
 import android.util.Base64
 import androidx.activity.compose.BackHandler
+import androidx.fragment.app.FragmentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -1163,6 +1164,7 @@ private fun AccountScreen(
                     type = "text/plain"
                     putExtra(Intent.EXTRA_TEXT, "Add me on Ambra. My PIN is ${formatPin(me.pin)}")
                 }
+                AppLock.expectReturn()
                 context.startActivity(
                     Intent.createChooser(send, "Share your PIN").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 )
@@ -1170,7 +1172,10 @@ private fun AccountScreen(
         }
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            LinkButton("Change photo") { pickAvatar.launch("image/*") }
+            LinkButton("Change photo") {
+                AppLock.expectReturn()
+                pickAvatar.launch("image/*")
+            }
             if (avatarB64.isNotEmpty()) {
                 Spacer(Modifier.width(20.dp))
                 LinkButton("Remove photo", Red) { removeAvatar() }
@@ -1282,6 +1287,48 @@ private fun AccountScreen(
                     )
                 }
             }
+        }
+
+        Spacer(Modifier.height(20.dp))
+        Text("Security", color = Grey, fontSize = 14.sp)
+        Spacer(Modifier.height(6.dp))
+        var lockOn by remember { mutableStateOf(AppLock.isEnabled(context)) }
+        var lockTimeout by remember { mutableStateOf(AppLock.timeout(context)) }
+        var lockNote by remember { mutableStateOf("") }
+        LinkButton(if (lockOn) "App lock is on (tap to turn off)" else "Turn on app lock", Yellow) {
+            val activity = context as? FragmentActivity
+            lockNote = ""
+            if (activity == null) {
+                lockNote = "Could not open the unlock screen."
+            } else if (lockOn) {
+                AppLock.prompt(
+                    activity, "Turn off app lock",
+                    onSuccess = {
+                        AppLock.setEnabled(context, false)
+                        lockOn = false
+                    },
+                    onFail = { lockNote = it }
+                )
+            } else if (!AppLock.canAuthenticate(context)) {
+                lockNote = "Set up a screen lock or fingerprint in your phone's Settings first."
+            } else {
+                AppLock.prompt(
+                    activity, "Turn on app lock",
+                    onSuccess = {
+                        AppLock.setEnabled(context, true)
+                        lockOn = true
+                    },
+                    onFail = { lockNote = it }
+                )
+            }
+        }
+        if (lockOn) {
+            LinkButton("Lock after: ${AppLock.timeoutLabel(lockTimeout)} (tap to change)", Yellow) {
+                lockTimeout = AppLock.nextTimeout(context)
+            }
+        }
+        if (lockNote.isNotEmpty()) {
+            Text(lockNote, color = Yellow, fontSize = 13.sp)
         }
 
         Spacer(Modifier.height(20.dp))
