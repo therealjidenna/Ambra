@@ -922,13 +922,17 @@ private fun ChatListScreen(
                         .tap { menuOpen = true }
                         .padding(horizontal = 14.dp, vertical = 6.dp)
                 )
-                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                DropdownMenu(
+                    expanded = menuOpen,
+                    onDismissRequest = { menuOpen = false },
+                    containerColor = Card
+                ) {
                     DropdownMenuItem(
-                        text = { Text("New group", color = Color.White, fontWeight = FontWeight.SemiBold) },
+                        text = { Text("New group", color = Yellow, fontWeight = FontWeight.SemiBold) },
                         onClick = { menuOpen = false; onNewGroup() }
                     )
                     DropdownMenuItem(
-                        text = { Text("Settings", color = Color.White, fontWeight = FontWeight.SemiBold) },
+                        text = { Text("Settings", color = Yellow, fontWeight = FontWeight.SemiBold) },
                         onClick = { menuOpen = false; onSettings() }
                     )
                 }
