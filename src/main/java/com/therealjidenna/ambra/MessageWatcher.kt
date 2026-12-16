@@ -143,6 +143,7 @@ class MessageWatcher : Service() {
             editor.putLong("n_${chat.id}", updated)
 
             if (silent || AppState.foreground) continue
+            if (!AppSettings.notifications(this) || ChatPrefs.isMuted(this, uid, chat.id)) continue
             if (chat.lastBody.isEmpty() || chat.lastIv.isEmpty()) continue
             if (chat.lastSender in blocked) continue
             if (!chat.group && chat.other(uid) in blocked) continue
@@ -171,7 +172,7 @@ class MessageWatcher : Service() {
     }
 
     private fun show(uid: String, chat: Convo, updated: Long) {
-        val text = preview(uid, chat)
+        val text = if (AppSettings.previews(this)) preview(uid, chat) else "New message"
         val open = PendingIntent.getActivity(
             this,
             0,
