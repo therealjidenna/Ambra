@@ -119,7 +119,9 @@ fun AmbraApp() {
             AuthScreen(auth) { user = auth.currentUser }
         } else {
             key(current.uid) {
-                HomeScreen(auth, current) { user = null }
+                BanGate(auth, current, onSignedOut = { user = null }) {
+                    HomeScreen(auth, current) { user = null }
+                }
             }
             val activity = context as? FragmentActivity
             if (AppLock.locked && activity != null) LockOverlay(activity)
