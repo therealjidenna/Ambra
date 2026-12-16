@@ -2,6 +2,10 @@ package com.therealjidenna.ambra
 
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
+import android.os.PowerManager
+import android.provider.Settings
+import android.widget.Toast
 import android.os.Build
 import android.provider.MediaStore
 import android.util.Base64
@@ -371,6 +375,21 @@ fun SettingsScreen(
             ToggleRow("Show message text", "If off, alerts only say \"New message\".", previews) { on ->
                 previews = on
                 AppSettings.setPreviews(context, on)
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        LinkButton("Send a test notification") {
+            MessageWatcher.test(context)
+            Toast.makeText(context, "Sent. If you see nothing, allow notifications for Ambra in phone settings.", Toast.LENGTH_LONG).show()
+        }
+        LinkButton("Keep alerts working when Ambra is closed") {
+            runCatching {
+                val power = context.getSystemService(PowerManager::class.java)
+                if (power.isIgnoringBatteryOptimizations(context.packageName)) {
+                    Toast.makeText(context, "Already allowed.", Toast.LENGTH_SHORT).show()
+                } else {
+                    context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                }
             }
         }
         Text(
