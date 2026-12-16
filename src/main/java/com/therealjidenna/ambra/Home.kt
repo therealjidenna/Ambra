@@ -300,6 +300,84 @@ fun leaveGroup(chat: Convo, myUid: String): Task<Void> {
 
 /* ---------- Username & Onboarding Storage ---------- */
 
+private const val NAME_CHANGES_PER_MONTH = 4
+private const val USERNAME_CHANGES_PER_MONTH = 2
+private const val MONTH_MS = 30L * 24 * 60 * 60 * 1000
+
+/** Times this person changed one kind of name (display name or username) in the last 30 days. */
+private fun recentChanges(doc: DocumentSnapshot, field: String): List<Long> {
+    val now = System.currentTimeMillis()
+    return (doc.get(field) as? List<*>).orEmpty()
+        .mapNotNull { (it as? Number)?.toLong() }
+        .filter { now - it < MONTH_MS }
+}
+
+/** The day the oldest recent change drops out of the monthly count. */
+private fun nextChangeText(recent: List<Long>): String {
+    val next = (recent.minOrNull() ?: 0L) + MONTH_MS
+    return SimpleDateFormat("d MMM", Locale.getDefault()).format(Date(next))
+}
+
+/** Updates the name and username copies stored inside this person's chats. */
+private suspend fun syncChatIdentity(uid: String, name: String?, username: String?) {
+    val mine = db().collection("chats").whereArrayContains("members", uid).get().await()
+    for (doc in mine.documents) {
+        val changes = mutableMapOf<String, Any>()
+        if (name != null) changes["names.$uid"] = name
+        if (username != null) changes["usernames.$uid"] = username
+        if (changes.isEmpty()) continue
+        runCatching { doc.reference.update(changes).await() }
+    }
+}
+
+/** Moves this account to a new username, within the monthly limit. */
+private suspend fun changeUsername(user: FirebaseUser, me: Me, wanted: String): Me {
+    val publicKey = withContext(Dispatchers.Default) { Crypto.publicKey(user.uid) }
+    val oldEntry = db().collection("usernames").document(me.username)
+    val newEntry = db().collection("usernames").document(wanted)
+    val profile = db().collection("users").document(user.uid)
+    var limitText = ""
+    val done = withTimeout(20_000) {
+        db().runTransaction { transaction ->
+            val mine = transaction.get(profile)
+            val recent = recentChanges(mine, "usernameChanges")
+            val owner = transaction.get(newEntry).getString("uid")
+            if (recent.size >= USERNAME_CHANGES_PER_MONTH) {
+                limitText = nextChangeText(recent)
+                false
+            } else if (owner != null && owner != user.uid) {
+                false
+            } else {
+                transaction.set(newEntry, mapOf("uid" to user.uid, "name" to me.name, "publicKey" to publicKey))
+                transaction.delete(oldEntry)
+                transaction.set(
+                    profile,
+                    mapOf(
+                        "username" to wanted,
+                        "usernameChanges" to (recent + System.currentTimeMillis())
+                    ),
+                    SetOptions.merge()
+                )
+                true
+            }
+        }.await()
+    }
+    if (!done) {
+        if (limitText.isNotEmpty()) {
+            throw Exception("You can change your username $USERNAME_CHANGES_PER_MONTH times a month. Try again on $limitText.")
+        }
+        throw UsernameTaken()
+    }
+    if (me.pin.isNotEmpty()) {
+        runCatching {
+            db().collection("pins").document(me.pin)
+                .set(mapOf("username" to wanted), SetOptions.merge()).await()
+        }
+    }
+    runCatching { syncChatIdentity(user.uid, null, wanted) }
+    return me.copy(username = wanted)
+}
+
 /** Reserves the username for this account and publishes its public key. */
 private suspend fun claim(user: FirebaseUser, username: String): Me {
     val name = user.displayName.orEmpty().ifBlank { username }
@@ -1261,6 +1339,9 @@ private fun AccountScreen(
     var avatarB64 by remember { mutableStateOf(me.avatarB64) }
     var nameNote by remember { mutableStateOf("") }
     var savingName by remember { mutableStateOf(false) }
+    var editingUsername by remember { mutableStateOf(false) }
+    var draftUsername by remember { mutableStateOf("") }
+    var savingUsername by remember { mutableStateOf(false) }
     var blockedIds by remember { mutableStateOf(listOf<String>()) }
     var blockedPeople by remember { mutableStateOf(mapOf<String, Person>()) }
     var deleting by remember { mutableStateOf(false) }
@@ -1332,19 +1413,32 @@ private fun AccountScreen(
         nameNote = ""
         scope.launch {
             try {
+                val nameChanged = cleanName != me.name
+                var changes = listOf<Long>()
+                if (nameChanged) {
+                    val snap = withTimeout(20_000) {
+                        db().collection("users").document(me.uid).get().await()
+                    }
+                    val recent = recentChanges(snap, "nameChanges")
+                    if (recent.size >= NAME_CHANGES_PER_MONTH) {
+                        nameNote = "You can change your name $NAME_CHANGES_PER_MONTH times a month. You can change it again on ${nextChangeText(recent)}."
+                        savingName = false
+                        return@launch
+                    }
+                    changes = recent + System.currentTimeMillis()
+                }
                 val req = UserProfileChangeRequest.Builder().setDisplayName(cleanName).build()
                 user.updateProfile(req).await()
                 withTimeout(20_000) {
+                    val fields = mutableMapOf<String, Any>(
+                        "name" to cleanName,
+                        "bio" to cleanBio,
+                        "statusNote" to cleanStatus,
+                        "avatarB64" to avatarB64
+                    )
+                    if (nameChanged) fields["nameChanges"] = changes
                     db().collection("users").document(me.uid)
-                        .set(
-                            mapOf(
-                                "name" to cleanName,
-                                "bio" to cleanBio,
-                                "statusNote" to cleanStatus,
-                                "avatarB64" to avatarB64
-                            ),
-                            SetOptions.merge()
-                        ).await()
+                        .set(fields, SetOptions.merge()).await()
                     db().collection("usernames").document(me.username)
                         .set(mapOf("name" to cleanName), SetOptions.merge()).await()
                     if (me.pin.isNotEmpty()) {
@@ -1352,6 +1446,7 @@ private fun AccountScreen(
                             .set(mapOf("name" to cleanName), SetOptions.merge()).await()
                     }
                 }
+                if (nameChanged) runCatching { syncChatIdentity(me.uid, cleanName, null) }
                 val updated = me.copy(
                     name = cleanName,
                     bio = cleanBio,
@@ -1504,6 +1599,45 @@ private fun AccountScreen(
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1
                     )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(6.dp))
+        LinkButton(if (editingUsername) "Cancel username change" else "Change username", if (editingUsername) Grey else Yellow) {
+            editingUsername = !editingUsername
+            draftUsername = me.username
+            nameNote = ""
+        }
+        if (editingUsername) {
+            Group { Field(draftUsername, { draftUsername = it.lowercase().removePrefix("@") }, "New username") }
+            Text(
+                "3 to 20 letters, numbers or underscores. You can change it $USERNAME_CHANGES_PER_MONTH times a month.",
+                color = Grey,
+                fontSize = 12.sp,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+            LinkButton(if (savingUsername) "Saving..." else "Save username", Yellow) {
+                val wanted = draftUsername.trim().removePrefix("@").lowercase()
+                if (savingUsername) return@LinkButton
+                if (wanted == me.username) {
+                    nameNote = "That is already your username."
+                } else if (!wanted.matches(usernameRule)) {
+                    nameNote = "Use 3 to 20 letters, numbers or underscores."
+                } else {
+                    savingUsername = true
+                    nameNote = ""
+                    scope.launch {
+                        try {
+                            val updated = changeUsername(user, me, wanted)
+                            onProfileUpdated(updated)
+                            editingUsername = false
+                            nameNote = "Username changed to @$wanted."
+                        } catch (e: Exception) {
+                            nameNote = e.message ?: "Could not change username."
+                        }
+                        savingUsername = false
+                    }
                 }
             }
         }
