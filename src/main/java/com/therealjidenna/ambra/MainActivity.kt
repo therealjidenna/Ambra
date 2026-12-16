@@ -5,7 +5,6 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.util.Patterns
-import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -27,12 +26,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.fragment.app.FragmentActivity
 import com.google.firebase.FirebaseNetworkException
 import com.google.firebase.FirebaseTooManyRequestsException
 import com.google.firebase.auth.*
 import kotlinx.coroutines.launch
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
     private val askNotifications =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
@@ -47,16 +47,19 @@ class MainActivity : ComponentActivity() {
         ) {
             askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
+        if (AppLock.isEnabled(this)) AppLock.locked = true
         setContent { AmbraApp() }
     }
 
     override fun onStart() {
         super.onStart()
         AppState.foreground = true
+        AppLock.onAppStart(this)
     }
 
     override fun onStop() {
         AppState.foreground = false
+        AppLock.onAppStop()
         super.onStop()
     }
 }
@@ -118,6 +121,8 @@ fun AmbraApp() {
             key(current.uid) {
                 HomeScreen(auth, current) { user = null }
             }
+            val activity = context as? FragmentActivity
+            if (AppLock.locked && activity != null) LockOverlay(activity)
         }
     }
 }
