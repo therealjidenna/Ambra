@@ -55,11 +55,13 @@ class MainActivity : FragmentActivity() {
         super.onStart()
         AppState.foreground = true
         AppLock.onAppStart(this)
+        Presence.foreground(this)
     }
 
     override fun onStop() {
         AppState.foreground = false
         AppLock.onAppStop()
+        Presence.background(this)
         super.onStop()
     }
 }
@@ -105,7 +107,10 @@ fun AmbraApp() {
     val context = LocalContext.current
 
     LaunchedEffect(user?.uid) {
-        if (user != null) MessageWatcher.start(context)
+        if (user != null) {
+            MessageWatcher.start(context)
+            Presence.foreground(context)
+        }
     }
 
     Box(
