@@ -1,0 +1,516 @@
+package com.therealjidenna.ambra
+
+import android.content.ContentValues
+import android.content.Context
+import android.os.Build
+import android.provider.MediaStore
+import android.util.Base64
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.fragment.app.FragmentActivity
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.SetOptions
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
+import org.json.JSONArray
+import org.json.JSONObject
+
+/* ---------- Settings kept on this phone ---------- */
+
+object AppSettings {
+    private fun prefs(context: Context) =
+        context.getSharedPreferences("ambra_settings", Context.MODE_PRIVATE)
+
+    fun notifications(context: Context): Boolean = prefs(context).getBoolean("notifications", true)
+    fun setNotifications(context: Context, on: Boolean) {
+        prefs(context).edit().putBoolean("notifications", on).apply()
+    }
+
+    fun previews(context: Context): Boolean = prefs(context).getBoolean("previews", true)
+    fun setPreviews(context: Context, on: Boolean) {
+        prefs(context).edit().putBoolean("previews", on).apply()
+    }
+
+    fun presence(context: Context): Boolean = prefs(context).getBoolean("presence", true)
+    fun setPresence(context: Context, on: Boolean) {
+        prefs(context).edit().putBoolean("presence", on).apply()
+    }
+}
+
+/* ---------- Pin, mute and archive, kept on this phone ---------- */
+
+object ChatPrefs {
+    private fun prefs(context: Context, uid: String) =
+        context.getSharedPreferences("ambra_chatprefs_$uid", Context.MODE_PRIVATE)
+
+    private fun read(context: Context, uid: String, key: String): Set<String> =
+        HashSet(prefs(context, uid).getStringSet(key, emptySet()) ?: emptySet())
+
+    private fun change(context: Context, uid: String, key: String, chatId: String, on: Boolean) {
+        val next = read(context, uid, key).toMutableSet()
+        if (on) next.add(chatId) else next.remove(chatId)
+        prefs(context, uid).edit().putStringSet(key, next).apply()
+    }
+
+    fun pinned(context: Context, uid: String): Set<String> = read(context, uid, "pinned")
+    fun setPinned(context: Context, uid: String, chatId: String, on: Boolean) =
+        change(context, uid, "pinned", chatId, on)
+
+    fun archived(context: Context, uid: String): Set<String> = read(context, uid, "archived")
+    fun setArchived(context: Context, uid: String, chatId: String, on: Boolean) =
+        change(context, uid, "archived", chatId, on)
+
+    fun isMuted(context: Context, uid: String, chatId: String): Boolean {
+        val until = prefs(context, uid).getLong("mute_$chatId", 0L)
+        return until == Long.MAX_VALUE || until > System.currentTimeMillis()
+    }
+
+    fun mute(context: Context, uid: String, chatId: String, millis: Long) {
+        val until = if (millis == Long.MAX_VALUE) Long.MAX_VALUE else System.currentTimeMillis() + millis
+        prefs(context, uid).edit().putLong("mute_$chatId", until).apply()
+    }
+
+    fun unmute(context: Context, uid: String, chatId: String) {
+        prefs(context, uid).edit().remove("mute_$chatId").apply()
+    }
+}
+
+/* ---------- Starred messages, kept on this phone and sealed with your own key ---------- */
+
+class StarItem(
+    val chatId: String,
+    val chatTitle: String,
+    val msgId: String,
+    val fromName: String,
+    val kind: String,
+    val text: String,
+    val starredAt: Long
+)
+
+object Stars {
+    private fun prefs(context: Context, uid: String) =
+        context.getSharedPreferences("ambra_stars_$uid", Context.MODE_PRIVATE)
+
+    /** Just the ids, quick to read. Used to draw the star on messages. */
+    fun ids(context: Context, uid: String): Set<String> =
+        HashSet(prefs(context, uid).getStringSet("ids", emptySet()) ?: emptySet())
+
+    fun all(context: Context, uid: String): List<StarItem> {
+        val raw = prefs(context, uid).getString("items", "[]") ?: "[]"
+        return try {
+            val array = JSONArray(raw)
+            val out = mutableListOf<StarItem>()
+            for (i in 0 until array.length()) {
+                val o = array.getJSONObject(i)
+                var text = ""
+                val iv = o.optString("iv")
+                if (iv.isNotEmpty()) {
+                    val plain = Crypto.decrypt(
+                        uid, iv, Base64.decode(o.optString("body"), Base64.NO_WRAP), o.optString("key")
+                    )
+                    text = if (plain == null) "" else String(plain, Charsets.UTF_8)
+                }
+                out.add(
+                    StarItem(
+                        o.getString("chatId"), o.optString("chatTitle"), o.getString("msgId"),
+                        o.optString("fromName"), o.optString("kind", "text"), text, o.optLong("at")
+                    )
+                )
+            }
+            out.sortedByDescending { it.starredAt }
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun write(context: Context, uid: String, items: List<StarItem>) {
+        val array = JSONArray()
+        for (item in items) {
+            val o = JSONObject()
+            o.put("chatId", item.chatId)
+            o.put("chatTitle", item.chatTitle)
+            o.put("msgId", item.msgId)
+            o.put("fromName", item.fromName)
+            o.put("kind", item.kind)
+            o.put("at", item.starredAt)
+            if (item.text.isNotEmpty()) {
+                val sealed = Crypto.encrypt(
+                    item.text.toByteArray(Charsets.UTF_8),
+                    mapOf(uid to Crypto.publicKey(uid))
+                )
+                val wrapped = sealed.keys[uid]
+                if (wrapped != null) {
+                    o.put("iv", sealed.iv)
+                    o.put("key", wrapped)
+                    o.put("body", Base64.encodeToString(sealed.body, Base64.NO_WRAP))
+                }
+            }
+            array.put(o)
+        }
+        prefs(context, uid).edit()
+            .putString("items", array.toString())
+            .putStringSet("ids", items.map { it.msgId }.toSet())
+            .apply()
+    }
+
+    fun add(context: Context, uid: String, item: StarItem) {
+        write(context, uid, all(context, uid).filter { it.msgId != item.msgId } + item)
+    }
+
+    fun remove(context: Context, uid: String, msgId: String) {
+        write(context, uid, all(context, uid).filter { it.msgId != msgId })
+    }
+}
+
+/* ---------- Online and last seen ---------- */
+
+object Presence {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var job: Job? = null
+
+    /** Call when Ambra is on screen. Tells the database you are online, once a minute. */
+    fun foreground(context: Context) {
+        val uid = FirebaseAuth.getInstance().currentUser?.uid ?: return
+        val app = context.applicationContext
+        job?.cancel()
+        job = scope.launch {
+            while (isActive) {
+                push(app, uid, true)
+                delay(60_000L)
+            }
+        }
+    }
+
+    fun background(context: Context) {
+        job?.cancel()
+        job = null
+        val uid = FirebaseAuth.getInstance().currentUser?.uid ?: return
+        push(context.applicationContext, uid, false)
+    }
+
+    private fun push(context: Context, uid: String, online: Boolean) {
+        val show = AppSettings.presence(context)
+        val data = HashMap<String, Any>()
+        data["showPresence"] = show
+        data["online"] = show && online
+        data["lastSeen"] = if (show) FieldValue.serverTimestamp() else FieldValue.delete()
+        runCatching { db().collection("users").document(uid).set(data, SetOptions.merge()) }
+    }
+}
+
+private fun lastSeenLabel(millis: Long): String {
+    if (millis <= 0L) return ""
+    val clock = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(millis))
+    val calendar = Calendar.getInstance()
+    calendar.set(Calendar.HOUR_OF_DAY, 0)
+    calendar.set(Calendar.MINUTE, 0)
+    calendar.set(Calendar.SECOND, 0)
+    calendar.set(Calendar.MILLISECOND, 0)
+    val today = calendar.timeInMillis
+    return when {
+        millis >= today -> "last seen today at $clock"
+        millis >= today - 86_400_000L -> "last seen yesterday at $clock"
+        else -> "last seen " + SimpleDateFormat("d MMM", Locale.getDefault()).format(Date(millis))
+    }
+}
+
+/** Text for the chat header. Empty if either person has hidden their status. */
+fun presenceText(iShow: Boolean, theyShow: Boolean, online: Boolean, lastSeen: Long, now: Long): String {
+    if (!iShow || !theyShow) return ""
+    if (online && lastSeen > 0L && now - lastSeen < 150_000L) return "online"
+    return lastSeenLabel(lastSeen)
+}
+
+/* ---------- Save a photo to the gallery ---------- */
+
+fun savePhotoToGallery(context: Context, bytes: ByteArray): String {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return "Saving needs Android 10 or newer."
+    return try {
+        val values = ContentValues()
+        values.put(MediaStore.Images.Media.DISPLAY_NAME, "Ambra_${System.currentTimeMillis()}.jpg")
+        values.put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+        values.put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Ambra")
+        values.put(MediaStore.Images.Media.IS_PENDING, 1)
+        val resolver = context.contentResolver
+        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            ?: return "Could not save the photo."
+        val stream = resolver.openOutputStream(uri) ?: return "Could not save the photo."
+        stream.use { it.write(bytes) }
+        values.clear()
+        values.put(MediaStore.Images.Media.IS_PENDING, 0)
+        resolver.update(uri, values, null, null)
+        "Saved to your gallery (Pictures/Ambra)."
+    } catch (e: Exception) {
+        "Could not save the photo."
+    }
+}
+
+/* ---------- Settings screen ---------- */
+
+@Composable
+private fun ToggleRow(title: String, subtitle: String, on: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, color = Color.White, fontSize = 16.sp)
+            if (subtitle.isNotEmpty()) {
+                Text(subtitle, color = Grey, fontSize = 12.sp)
+            }
+        }
+        Spacer(Modifier.width(12.dp))
+        Switch(
+            checked = on,
+            onCheckedChange = onChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Black,
+                checkedTrackColor = Yellow,
+                uncheckedThumbColor = Color.White,
+                uncheckedTrackColor = Segment,
+                uncheckedBorderColor = Grey
+            )
+        )
+    }
+}
+
+@Composable
+private fun SectionLabel(text: String) {
+    Spacer(Modifier.height(20.dp))
+    Text(text, color = Grey, fontSize = 13.sp)
+    Spacer(Modifier.height(6.dp))
+}
+
+@Composable
+fun SettingsScreen(
+    me: Me,
+    isAdmin: Boolean,
+    onBack: () -> Unit,
+    onAccount: () -> Unit,
+    onStarred: () -> Unit,
+    onAdmin: () -> Unit
+) {
+    val context = LocalContext.current
+    var presence by remember { mutableStateOf(AppSettings.presence(context)) }
+    var notifications by remember { mutableStateOf(AppSettings.notifications(context)) }
+    var previews by remember { mutableStateOf(AppSettings.previews(context)) }
+    var lockOn by remember { mutableStateOf(AppLock.isEnabled(context)) }
+    var lockTimeout by remember { mutableStateOf(AppLock.timeout(context)) }
+    var note by remember { mutableStateOf("") }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp)
+    ) {
+        Spacer(Modifier.height(12.dp))
+        LinkButton("Back", Yellow) { onBack() }
+        Spacer(Modifier.height(4.dp))
+        Title("Settings")
+        Subtitle("@${me.username}")
+
+        SectionLabel("PRIVACY")
+        Group {
+            ToggleRow(
+                "Online status and last seen",
+                "If you turn this off, you can't see other people's either.",
+                presence
+            ) { on ->
+                presence = on
+                AppSettings.setPresence(context, on)
+                Presence.foreground(context)
+            }
+        }
+
+        SectionLabel("NOTIFICATIONS")
+        Group {
+            ToggleRow("Message notifications", "Turn off to stop all message alerts.", notifications) { on ->
+                notifications = on
+                AppSettings.setNotifications(context, on)
+            }
+            Line()
+            ToggleRow("Show message text", "If off, alerts only say \"New message\".", previews) { on ->
+                previews = on
+                AppSettings.setPreviews(context, on)
+            }
+        }
+        Text(
+            "To silence one chat, press and hold it in your chat list and tap Mute.",
+            color = Grey,
+            fontSize = 12.sp,
+            modifier = Modifier.padding(top = 6.dp)
+        )
+
+        SectionLabel("SECURITY")
+        Group {
+            ToggleRow("App lock", "Ask for your fingerprint, face or screen lock.", lockOn) { want ->
+                note = ""
+                val activity = context as? FragmentActivity
+                if (activity == null) {
+                    note = "Could not open the unlock screen."
+                } else if (!want) {
+                    AppLock.prompt(
+                        activity, "Turn off app lock",
+                        onSuccess = {
+                            AppLock.setEnabled(context, false)
+                            lockOn = false
+                        },
+                        onFail = { note = it }
+                    )
+                } else if (!AppLock.canAuthenticate(context)) {
+                    note = "Set up a screen lock or fingerprint in your phone's Settings first."
+                } else {
+                    AppLock.prompt(
+                        activity, "Turn on app lock",
+                        onSuccess = {
+                            AppLock.setEnabled(context, true)
+                            lockOn = true
+                        },
+                        onFail = { note = it }
+                    )
+                }
+            }
+        }
+        if (lockOn) {
+            LinkButton("Lock after: ${AppLock.timeoutLabel(lockTimeout)} (tap to change)", Yellow) {
+                lockTimeout = AppLock.nextTimeout(context)
+            }
+        }
+        if (note.isNotEmpty()) {
+            Text(note, color = Yellow, fontSize = 13.sp)
+        }
+
+        SectionLabel("MORE")
+        LinkButton("Starred messages", Yellow) { onStarred() }
+        Spacer(Modifier.height(6.dp))
+        LinkButton("Account, profile and storage", Yellow) { onAccount() }
+        if (isAdmin) {
+            Spacer(Modifier.height(6.dp))
+            LinkButton("Admin panel", Yellow) { onAdmin() }
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+/* ---------- Starred messages screen ---------- */
+
+@Composable
+fun StarredScreen(me: Me, onBack: () -> Unit, onOpenChat: (Convo) -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var items by remember { mutableStateOf(Stars.all(context, me.uid)) }
+    var note by remember { mutableStateOf("") }
+
+    fun open(item: StarItem) {
+        note = ""
+        scope.launch {
+            try {
+                val doc = withTimeout(20_000) {
+                    db().collection("chats").document(item.chatId).get().await()
+                }
+                if (doc.exists()) onOpenChat(convoFrom(doc)) else note = "That chat no longer exists."
+            } catch (e: Exception) {
+                note = "Could not open the chat. Check your connection."
+            }
+        }
+    }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp)
+    ) {
+        Spacer(Modifier.height(12.dp))
+        LinkButton("Back", Yellow) { onBack() }
+        Spacer(Modifier.height(4.dp))
+        Title("Starred")
+        Subtitle("Only you can see these.")
+        Spacer(Modifier.height(16.dp))
+        if (note.isNotEmpty()) {
+            Text(note, color = Yellow, fontSize = 13.sp)
+            Spacer(Modifier.height(8.dp))
+        }
+        if (items.isEmpty()) {
+            Text(
+                "No starred messages yet. Press and hold a message in a chat, then tap Star.",
+                color = Grey,
+                fontSize = 14.sp
+            )
+        }
+        items.forEach { item ->
+            Group {
+                Column(Modifier.padding(14.dp)) {
+                    Text(
+                        item.chatTitle.ifBlank { "Chat" },
+                        color = Yellow,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(item.fromName, color = Grey, fontSize = 12.sp)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        item.text.ifBlank {
+                            when (item.kind) {
+                                "photo" -> "Photo"
+                                "audio" -> "Voice note"
+                                else -> "Message"
+                            }
+                        },
+                        color = Color.White,
+                        fontSize = 15.sp
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                        LinkButton("Open chat", Yellow) { open(item) }
+                        LinkButton("Unstar", Red) {
+                            Stars.remove(context, me.uid, item.msgId)
+                            items = Stars.all(context, me.uid)
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+}
