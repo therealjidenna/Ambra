@@ -662,6 +662,7 @@ private fun ChatListScreen(
     var muteChoiceFor by remember { mutableStateOf<String?>(null) }
     var showArchived by remember { mutableStateOf(false) }
     var messageHits by remember { mutableStateOf(listOf<MessageHit>()) }
+    var foundPerson by remember { mutableStateOf<Person?>(null) }
 
     val pinned = remember(prefsTick, me.uid) { ChatPrefs.pinned(context, me.uid) }
     val archived = remember(prefsTick, me.uid) { ChatPrefs.archived(context, me.uid) }
@@ -677,6 +678,17 @@ private fun ChatListScreen(
             }
         }
         base.sortedByDescending { it.id in pinned }
+    }
+
+    LaunchedEffect(query) {
+        foundPerson = null
+        if (query.length < 3) return@LaunchedEffect
+        delay(500)
+        foundPerson = try {
+            findPerson(query)?.takeIf { it.uid != me.uid }
+        } catch (e: Exception) {
+            null
+        }
     }
 
     fun applyMute(chatId: String, millis: Long) {
@@ -821,14 +833,6 @@ private fun ChatListScreen(
                     fontSize = 34.sp,
                     fontWeight = FontWeight.ExtraBold
                 )
-                Spacer(Modifier.height(2.dp))
-                Box(
-                    Modifier
-                        .width(96.dp)
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(Yellow)
-                )
             }
             Box {
                 Text(
@@ -852,33 +856,26 @@ private fun ChatListScreen(
                 }
             }
         }
-        Spacer(Modifier.height(10.dp))
-        Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            AvatarBadge(label = me.name, avatarB64 = me.avatarB64, sizeDp = 44)
-            Spacer(Modifier.width(12.dp))
-            Column {
-                Subtitle(
-                    if (me.pin.isEmpty()) "@${me.username}  •  ${me.statusNote.ifBlank { "Available" }}"
-                    else "@${me.username}  •  PIN ${formatPin(me.pin)}"
-                )
-            }
-        }
         Spacer(Modifier.height(14.dp))
-        Group { Field(search, { search = it }, "Friend's PIN or username") }
-        LinkButton(if (busy) "Searching..." else "Start chat") { if (!busy) find() }
+        Group { Field(chatSearch, { chatSearch = it }, "Search chats, messages, PIN or username") }
         ErrorText(error)
-        Spacer(Modifier.height(6.dp))
-        Group { Field(chatSearch, { chatSearch = it }, "Search chats and messages") }
-        if (query.isNotEmpty()) {
-            Text(
-                "Searches chat names, the latest message of each chat, and messages saved on this phone.",
-                color = Grey,
-                fontSize = 12.sp,
-                modifier = Modifier.padding(top = 4.dp)
-            )
+        foundPerson?.let { person ->
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(top = 10.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Card)
+                    .tap { openDirectWith(person) }
+                    .padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(person.name, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                    Text("@${person.username}", color = Yellow, fontSize = 13.sp)
+                }
+                Text("Start chat", color = Yellow, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            }
         }
 
         if (suggestions.isNotEmpty() && query.isEmpty()) {
