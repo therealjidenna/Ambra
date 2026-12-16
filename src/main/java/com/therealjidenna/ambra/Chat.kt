@@ -374,6 +374,10 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
     val clipboard = LocalClipboardManager.current
     val storageMode = remember { LocalStore.mode(context, me.uid) }
     var chat by remember { mutableStateOf(start) }
+    DisposableEffect(start.id) {
+        AppState.openChat = start.id
+        onDispose { if (AppState.openChat == start.id) AppState.openChat = "" }
+    }
     var documents by remember { mutableStateOf(listOf<DocumentSnapshot>()) }
     var localMessages by remember { mutableStateOf(listOf<Message>()) }
     var messages by remember { mutableStateOf(listOf<Message>()) }
