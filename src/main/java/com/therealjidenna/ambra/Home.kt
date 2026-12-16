@@ -21,7 +21,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
+import android.widget.Toast
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -796,17 +799,60 @@ private fun ChatListScreen(
         }
     }
 
+    var menuOpen by remember { mutableStateOf(false) }
+
+    Column(Modifier.fillMaxSize()) {
     Column(
         Modifier
-            .fillMaxSize()
+            .weight(1f)
+            .fillMaxWidth()
             .padding(horizontal = 20.dp)
     ) {
-        Spacer(Modifier.height(12.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            LinkButton("Settings", onClick = onSettings)
-            LinkButton("Bluetooth", onClick = onBluetooth)
-            LinkButton("New group", onClick = onNewGroup)
+        Spacer(Modifier.height(8.dp))
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column {
+                Text(
+                    "Ambra",
+                    color = Color.White,
+                    fontSize = 34.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+                Spacer(Modifier.height(2.dp))
+                Box(
+                    Modifier
+                        .width(96.dp)
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(Yellow)
+                )
+            }
+            Box {
+                Text(
+                    "\u22EE",
+                    color = Color.White,
+                    fontSize = 28.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .tap { menuOpen = true }
+                        .padding(horizontal = 14.dp, vertical = 6.dp)
+                )
+                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    DropdownMenuItem(
+                        text = { Text("New group", color = Color.White, fontWeight = FontWeight.SemiBold) },
+                        onClick = { menuOpen = false; onNewGroup() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Settings", color = Color.White, fontWeight = FontWeight.SemiBold) },
+                        onClick = { menuOpen = false; onSettings() }
+                    )
+                }
+            }
         }
+        Spacer(Modifier.height(10.dp))
         Row(
             Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
@@ -814,7 +860,6 @@ private fun ChatListScreen(
             AvatarBadge(label = me.name, avatarB64 = me.avatarB64, sizeDp = 44)
             Spacer(Modifier.width(12.dp))
             Column {
-                Title("Chats")
                 Subtitle(
                     if (me.pin.isEmpty()) "@${me.username}  •  ${me.statusNote.ifBlank { "Available" }}"
                     else "@${me.username}  •  PIN ${formatPin(me.pin)}"
@@ -1035,6 +1080,54 @@ private fun ChatListScreen(
                 }
             }
         }
+    }
+    Line()
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(Black)
+            .padding(top = 8.dp, bottom = 6.dp)
+    ) {
+        BottomTab("\uD83D\uDCAC", "Chats", selected = true, modifier = Modifier.weight(1f)) { }
+        BottomTab("\u25CE", "Updates", selected = false, modifier = Modifier.weight(1f)) {
+            Toast.makeText(context, "Updates are coming soon.", Toast.LENGTH_SHORT).show()
+        }
+        BottomTab("\uD83D\uDCE1", "Bluetooth", selected = false, modifier = Modifier.weight(1f)) { onBluetooth() }
+        BottomTab("\uD83D\uDCDE", "Calls", selected = false, modifier = Modifier.weight(1f)) {
+            Toast.makeText(context, "Calls are coming soon.", Toast.LENGTH_SHORT).show()
+        }
+    }
+    }
+}
+
+@Composable
+private fun BottomTab(
+    icon: String,
+    label: String,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier
+            .tap(onClick)
+            .padding(vertical = 2.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Box(
+            Modifier
+                .clip(RoundedCornerShape(16.dp))
+                .background(if (selected) Yellow.copy(alpha = 0.25f) else Color.Transparent)
+                .padding(horizontal = 20.dp, vertical = 4.dp)
+        ) {
+            Text(icon, fontSize = 20.sp, color = if (selected) Yellow else Grey)
+        }
+        Text(
+            label,
+            fontSize = 12.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            color = if (selected) Color.White else Grey
+        )
     }
 }
 
