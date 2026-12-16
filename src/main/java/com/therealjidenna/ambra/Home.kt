@@ -503,6 +503,7 @@ fun HomeScreen(auth: FirebaseAuth, user: FirebaseUser, onSignedOut: () -> Unit) 
     var newGroup by remember { mutableStateOf(false) }
     var showAccount by remember { mutableStateOf(false) }
     var showBluetooth by remember { mutableStateOf(false) }
+    var showAdmin by remember { mutableStateOf(false) }
 
     val fallbackMe = remember(user.uid, user.email, user.displayName) {
         val handle = user.email.orEmpty().substringBefore("@").ifBlank { "user" }
@@ -578,6 +579,10 @@ fun HomeScreen(auth: FirebaseAuth, user: FirebaseUser, onSignedOut: () -> Unit) 
                 open = it
             }
         }
+        showAdmin -> {
+            BackHandler { showAdmin = false }
+            AdminScreen(current) { showAdmin = false }
+        }
         showAccount -> {
             BackHandler { showAccount = false }
             AccountScreen(
@@ -586,7 +591,8 @@ fun HomeScreen(auth: FirebaseAuth, user: FirebaseUser, onSignedOut: () -> Unit) 
                 me = current,
                 onProfileUpdated = { updated -> me = updated },
                 onBack = { showAccount = false },
-                onSignedOut = onSignedOut
+                onSignedOut = onSignedOut,
+                onAdmin = { showAdmin = true }
             )
         }
         else -> ChatListScreen(
@@ -964,9 +970,12 @@ private fun AccountScreen(
     me: Me,
     onProfileUpdated: (Me) -> Unit,
     onBack: () -> Unit,
-    onSignedOut: () -> Unit
+    onSignedOut: () -> Unit,
+    onAdmin: () -> Unit
 ) {
     val context = LocalContext.current
+    var admin by remember { mutableStateOf(false) }
+    LaunchedEffect(me.uid) { admin = isAdmin(me.uid) }
     var activeTheme by remember { mutableStateOf(ThemeStore.current) }
     var storageMode by remember { mutableStateOf(LocalStore.mode(context, me.uid)) }
     var clearedNote by remember { mutableStateOf("") }
@@ -1408,6 +1417,11 @@ private fun AccountScreen(
                     LinkButton("Unblock", Yellow) { unblock(uid) }
                 }
             }
+        }
+
+        if (admin) {
+            Spacer(Modifier.height(24.dp))
+            LinkButton("Admin panel", Yellow) { onAdmin() }
         }
 
         Spacer(Modifier.height(28.dp))
