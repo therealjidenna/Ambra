@@ -71,6 +71,11 @@ object AppSettings {
         prefs(context).edit().putBoolean("previews", on).apply()
     }
 
+    fun readReceipts(context: Context): Boolean = prefs(context).getBoolean("readReceipts", true)
+    fun setReadReceipts(context: Context, on: Boolean) {
+        prefs(context).edit().putBoolean("readReceipts", on).apply()
+    }
+
     fun presence(context: Context): Boolean = prefs(context).getBoolean("presence", true)
     fun setPresence(context: Context, on: Boolean) {
         prefs(context).edit().putBoolean("presence", on).apply()
@@ -336,6 +341,7 @@ fun SettingsScreen(
     var presence by remember { mutableStateOf(AppSettings.presence(context)) }
     var notifications by remember { mutableStateOf(AppSettings.notifications(context)) }
     var previews by remember { mutableStateOf(AppSettings.previews(context)) }
+    var receipts by remember { mutableStateOf(AppSettings.readReceipts(context)) }
     var lockOn by remember { mutableStateOf(AppLock.isEnabled(context)) }
     var lockTimeout by remember { mutableStateOf(AppLock.timeout(context)) }
     var note by remember { mutableStateOf("") }
@@ -362,6 +368,15 @@ fun SettingsScreen(
                 presence = on
                 AppSettings.setPresence(context, on)
                 Presence.foreground(context)
+            }
+            Line()
+            ToggleRow(
+                "Read receipts",
+                "If you turn this off, people won't see the blue ticks when you read their messages, and you won't see theirs.",
+                receipts
+            ) { on ->
+                receipts = on
+                AppSettings.setReadReceipts(context, on)
             }
         }
 
