@@ -39,6 +39,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import com.google.android.gms.tasks.Task
 import com.google.firebase.auth.EmailAuthProvider
 import com.google.firebase.auth.FirebaseAuth
@@ -96,7 +97,9 @@ data class Convo(
     val lastKeys: Map<String, String> = emptyMap(),
     val lastReadMillis: Map<String, Long> = emptyMap(),
     val typingMillis: Map<String, Long> = emptyMap(),
-    val disappearSeconds: Long = 0L
+    val disappearSeconds: Long = 0L,
+    val deliveredMillis: Map<String, Long> = emptyMap(),
+    val seenMillis: Map<String, Long> = emptyMap()
 ) {
     fun other(myUid: String): String = members.firstOrNull { it != myUid }.orEmpty()
 
@@ -231,7 +234,9 @@ fun convoFrom(doc: DocumentSnapshot) = Convo(
     lastKeys = textMap(doc.get("lastKeys")),
     lastReadMillis = longMap(doc.get("lastRead")),
     typingMillis = longMap(doc.get("typing")),
-    disappearSeconds = doc.getLong("disappearSeconds") ?: 0L
+    disappearSeconds = doc.getLong("disappearSeconds") ?: 0L,
+    deliveredMillis = longMap(doc.get("delivered")),
+    seenMillis = longMap(doc.get("seen"))
 )
 
 private fun formatPreviewTime(millis: Long): String {
@@ -587,6 +592,7 @@ fun HomeScreen(auth: FirebaseAuth, user: FirebaseUser, onSignedOut: () -> Unit) 
     var attempt by remember { mutableStateOf(0) }
     var open by remember { mutableStateOf<Convo?>(null) }
     var newGroup by remember { mutableStateOf(false) }
+    var profileChat by remember { mutableStateOf<Convo?>(null) }
     var showAccount by remember { mutableStateOf(false) }
     var showBluetooth by remember { mutableStateOf(false) }
     var showAdmin by remember { mutableStateOf(false) }
@@ -662,6 +668,19 @@ fun HomeScreen(auth: FirebaseAuth, user: FirebaseUser, onSignedOut: () -> Unit) 
             BackHandler { open = null }
             ChatScreen(current, openChat) { open = null }
         }
+        profileChat != null -> {
+            val chatForProfile = profileChat!!
+            BackHandler { profileChat = null }
+            ContactProfileScreen(
+                chat = chatForProfile,
+                myUid = current.uid,
+                onBack = { profileChat = null },
+                onMessage = {
+                    profileChat = null
+                    open = chatForProfile
+                }
+            )
+        }
         newGroup -> {
             BackHandler { newGroup = false }
             NewGroupScreen(current, onBack = { newGroup = false }) {
@@ -709,6 +728,7 @@ fun HomeScreen(auth: FirebaseAuth, user: FirebaseUser, onSignedOut: () -> Unit) 
             onSettings = { showSettings = true },
             onBluetooth = { showBluetooth = true },
             onNewGroup = { newGroup = true },
+            onProfile = { profileChat = it },
             onOpen = { open = it }
         )
     }
@@ -723,6 +743,7 @@ private fun ChatListScreen(
     onSettings: () -> Unit,
     onBluetooth: () -> Unit,
     onNewGroup: () -> Unit,
+    onProfile: (Convo) -> Unit,
     onOpen: (Convo) -> Unit
 ) {
     var search by remember { mutableStateOf("") }
@@ -890,6 +911,71 @@ private fun ChatListScreen(
     }
 
     var menuOpen by remember { mutableStateOf(false) }
+    var previewChat by remember { mutableStateOf<Convo?>(null) }
+
+    previewChat?.let { pc ->
+        val big = if (pc.group) "" else avatars[pc.other(me.uid)].orEmpty()
+        val bigBitmap = remember(big) { decodeAvatarBitmap(big) }
+        Dialog(onDismissRequest = { previewChat = null }) {
+            Column(
+                Modifier
+                    .width(300.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Card)
+            ) {
+                Box(Modifier.fillMaxWidth().aspectRatio(1f).background(Segment)) {
+                    if (bigBitmap != null) {
+                        Image(
+                            bitmap = bigBitmap.asImageBitmap(),
+                            contentDescription = "Photo",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Text(
+                            pc.title(me.uid).trim().firstOrNull()?.uppercaseChar()?.toString() ?: "?",
+                            color = Yellow,
+                            fontSize = 96.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.align(Alignment.Center)
+                        )
+                    }
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .background(Black.copy(alpha = 0.5f))
+                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                    ) {
+                        Text(
+                            pc.title(me.uid),
+                            color = Color.White,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly
+                ) {
+                    LinkButton("Message") {
+                        previewChat = null
+                        onOpen(pc)
+                    }
+                    if (!pc.group) {
+                        LinkButton("Profile") {
+                            previewChat = null
+                            onProfile(pc)
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     Column(Modifier.fillMaxSize()) {
     Column(
@@ -1027,11 +1113,13 @@ private fun ChatListScreen(
                             .padding(vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        AvatarBadge(
-                            label = chat.title(me.uid),
-                            avatarB64 = peerAvatar,
-                            sizeDp = 42
-                        )
+                        Box(Modifier.tap { previewChat = chat }) {
+                            AvatarBadge(
+                                label = chat.title(me.uid),
+                                avatarB64 = peerAvatar,
+                                sizeDp = 42
+                            )
+                        }
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Row(
@@ -1207,6 +1295,70 @@ private fun BottomTab(
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             color = if (selected) Color.White else Grey
         )
+    }
+}
+
+/* ---------- Someone else's profile ---------- */
+
+@Composable
+private fun ContactProfileScreen(
+    chat: Convo,
+    myUid: String,
+    onBack: () -> Unit,
+    onMessage: () -> Unit
+) {
+    val peerUid = chat.other(myUid)
+    var name by remember { mutableStateOf(chat.title(myUid)) }
+    var username by remember { mutableStateOf(chat.usernames[peerUid].orEmpty()) }
+    var bio by remember { mutableStateOf("") }
+    var statusNote by remember { mutableStateOf("") }
+    var avatar by remember { mutableStateOf("") }
+    var loaded by remember { mutableStateOf(false) }
+
+    LaunchedEffect(peerUid) {
+        runCatching {
+            val doc = db().collection("users").document(peerUid).get().await()
+            name = doc.getString("name").orEmpty().ifBlank { name }
+            username = doc.getString("username").orEmpty().ifBlank { username }
+            bio = doc.getString("bio").orEmpty()
+            statusNote = doc.getString("statusNote").orEmpty()
+            avatar = doc.getString("avatarB64").orEmpty()
+        }
+        loaded = true
+    }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Spacer(Modifier.height(12.dp))
+        Row(Modifier.fillMaxWidth()) { LinkButton("Back", onClick = onBack) }
+        Spacer(Modifier.height(16.dp))
+        AvatarBadge(label = name, avatarB64 = avatar, sizeDp = 140)
+        Spacer(Modifier.height(16.dp))
+        Text(name, color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+        if (username.isNotEmpty()) {
+            Text("@$username", color = Yellow, fontSize = 16.sp)
+        }
+        if (statusNote.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            Text(statusNote, color = Grey, fontSize = 14.sp)
+        }
+        Spacer(Modifier.height(18.dp))
+        Group {
+            Text("About", color = Grey, fontSize = 13.sp)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                if (bio.isNotEmpty()) bio else if (loaded) "No bio yet." else "Loading...",
+                color = Color.White,
+                fontSize = 16.sp
+            )
+        }
+        Spacer(Modifier.height(18.dp))
+        LinkButton("Send message", onClick = onMessage)
     }
 }
 
