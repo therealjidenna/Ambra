@@ -188,6 +188,19 @@ private class Message(
     val expiresAtMillis: Long = 0L
 )
 
+/** 0 = sending, 1 = sent, 2 = delivered, 3 = read by everyone else in the chat. */
+private fun tickState(chat: Convo, me: String, at: Long, receipts: Boolean): Int {
+    if (at <= 0L) return 0
+    val others = chat.members.filter { it != me }
+    if (others.isEmpty()) return 1
+    val read = receipts && others.all { (chat.seenMillis[it] ?: 0L) >= at }
+    if (read) return 3
+    val delivered = others.all {
+        (chat.deliveredMillis[it] ?: 0L) >= at || (chat.lastReadMillis[it] ?: 0L) >= at
+    }
+    return if (delivered) 2 else 1
+}
+
 private fun snippetOf(msg: Message): String = when (msg.kind) {
     "photo" -> "Photo"
     "audio" -> "Voice note"
@@ -323,10 +336,12 @@ private suspend fun publicKeysFor(uids: List<String>): Map<String, String> = wit
     result
 }
 
-private fun markRead(chatId: String, uid: String) {
+private fun markRead(context: Context, chatId: String, uid: String) {
     val nowMillis = System.currentTimeMillis()
-    db().collection("chats").document(chatId)
-        .set(mapOf("lastRead" to mapOf(uid to nowMillis)), SetOptions.merge())
+    val fields = mutableMapOf<String, Any>("lastRead" to mapOf(uid to nowMillis))
+    // "seen" is what other people see as the blue ticks. It is skipped when read receipts are off.
+    if (AppSettings.readReceipts(context)) fields["seen"] = mapOf(uid to nowMillis)
+    db().collection("chats").document(chatId).set(fields, SetOptions.merge())
 }
 
 private fun setTyping(chatId: String, uid: String, active: Boolean) {
@@ -419,6 +434,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
     var viewingPhoto by remember { mutableStateOf<ByteArray?>(null) }
     var replyingTo by remember { mutableStateOf<Message?>(null) }
     val replyMap = remember { mutableStateMapOf<String, String>() }
+    val atMap = remember { mutableStateMapOf<String, Long>() }
     var starredIds by remember { mutableStateOf(Stars.ids(context, me.uid)) }
     var forwardingMsg by remember { mutableStateOf<Message?>(null) }
     var forwardTargets by remember { mutableStateOf(listOf<Convo>()) }
@@ -612,6 +628,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                 chat.id,
                 StoredMessage(msgRef.id, me.uid, nowMillis, kind, payloadBytes, expMillis, replyId)
             )
+            atMap[msgRef.id] = nowMillis
             val built = when (kind) {
                 "photo" -> {
                     val bmp = withContext(Dispatchers.Default) { picture(payloadBytes, 2) }
@@ -872,10 +889,11 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
     }
 
     LaunchedEffect(Unit) {
-        markRead(start.id, me.uid)
+        markRead(context, start.id, me.uid)
         localMessages = withContext(Dispatchers.IO) {
             LocalStore.load(context, me.uid, start.id).map { stored ->
                 if (stored.replyTo.isNotEmpty()) replyMap[stored.id] = stored.replyTo
+                atMap[stored.id] = stored.atMillis
                 when (stored.kind) {
                     "photo" -> {
                         val preview = picture(stored.data, 2)
@@ -1004,6 +1022,8 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                 val edited = doc.getBoolean("edited") == true
                 val reactions = textMap(doc.get("reactions"))
                 val fingerprint = "$iv|$edited|$reactions"
+                atMap[doc.id] = if (doc.metadata.hasPendingWrites()) 0L
+                else (doc.getTimestamp("at")?.toDate()?.time ?: 0L)
                 val cached = cache[doc.id]
                 if (cached != null && cached.first == fingerprint) {
                     return@mapNotNull cached.second
@@ -1080,7 +1100,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
             byId.values.toList()
         }
         if (decoded.isNotEmpty()) {
-            markRead(chat.id, me.uid)
+            markRead(context, chat.id, me.uid)
         }
     }
 
@@ -1968,6 +1988,22 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                                         color = if (mine) Black.copy(alpha = 0.65f) else Grey,
                                         fontSize = 11.sp,
                                         modifier = Modifier.padding(top = 2.dp)
+                                    )
+                                }
+                                if (mine) {
+                                    val state = tickState(chat, me.uid, atMap[msg.id] ?: 0L, AppSettings.readReceipts(context))
+                                    Text(
+                                        when (state) {
+                                            0 -> "\u25F7"
+                                            1 -> "\u2713"
+                                            else -> "\u2713\u2713"
+                                        },
+                                        color = if (state == 3) Color(0xFF0A84FF) else Black.copy(alpha = 0.6f),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier
+                                            .align(Alignment.End)
+                                            .padding(top = 2.dp)
                                     )
                                 }
                             }
