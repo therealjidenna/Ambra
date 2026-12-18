@@ -402,7 +402,7 @@ private fun inferOtherUid(chatId: String, myUid: String): String =
     chatId.split("_").firstOrNull { it.isNotBlank() && it != myUid }.orEmpty()
 
 private enum class CmpGlyphKind {
-    PHOTO, CAMERA, PIN, PLUS
+    PHOTO, CAMERA, PIN, PLUS, VOICE, LOCK
 }
 
 @Composable
@@ -438,7 +438,7 @@ private fun CmpGlyph(
     Canvas(modifier) {
         val w = size.width
         val h = size.height
-        val stroke = Stroke(width = w * 0.11f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val stroke = Stroke(width = w * 0.105f, cap = StrokeCap.Round, join = StrokeJoin.Round)
         when (kind) {
             CmpGlyphKind.PLUS -> {
                 drawLine(color, Offset(w * 0.5f, h * 0.18f), Offset(w * 0.5f, h * 0.82f), stroke.width, StrokeCap.Round)
@@ -489,6 +489,57 @@ private fun CmpGlyph(
                 }
                 drawPath(tail, color, style = stroke)
             }
+            CmpGlyphKind.VOICE -> {
+                // Speaking side-profile head + sound waves
+                val head = Path().apply {
+                    moveTo(w * 0.42f, h * 0.10f)
+                    cubicTo(w * 0.49f, h * 0.22f, w * 0.53f, h * 0.32f, w * 0.56f, h * 0.38f)
+                    lineTo(w * 0.61f, h * 0.44f)
+                    cubicTo(w * 0.62f, h * 0.47f, w * 0.59f, h * 0.49f, w * 0.55f, h * 0.49f)
+                    cubicTo(w * 0.50f, h * 0.49f, w * 0.48f, h * 0.53f, w * 0.52f, h * 0.56f)
+                    cubicTo(w * 0.56f, h * 0.59f, w * 0.55f, h * 0.64f, w * 0.49f, h * 0.66f)
+                    cubicTo(w * 0.42f, h * 0.68f, w * 0.39f, h * 0.75f, w * 0.37f, h * 0.84f)
+                    lineTo(w * 0.33f, h * 0.92f)
+                    moveTo(w * 0.35f, h * 0.75f)
+                    lineTo(w * 0.24f, h * 0.70f)
+                    cubicTo(w * 0.18f, h * 0.67f, w * 0.15f, h * 0.62f, w * 0.18f, h * 0.57f)
+                }
+                drawPath(head, color, style = stroke)
+                drawArc(
+                    color = color,
+                    startAngle = -35f,
+                    sweepAngle = 70f,
+                    useCenter = false,
+                    topLeft = Offset(w * 0.52f, h * 0.30f),
+                    size = Size(w * 0.24f, h * 0.42f),
+                    style = stroke
+                )
+                drawArc(
+                    color = color,
+                    startAngle = -35f,
+                    sweepAngle = 70f,
+                    useCenter = false,
+                    topLeft = Offset(w * 0.61f, h * 0.22f),
+                    size = Size(w * 0.28f, h * 0.58f),
+                    style = stroke
+                )
+            }
+            CmpGlyphKind.LOCK -> {
+                val shackle = Path().apply {
+                    moveTo(w * 0.30f, h * 0.46f)
+                    lineTo(w * 0.30f, h * 0.32f)
+                    cubicTo(w * 0.30f, h * 0.15f, w * 0.70f, h * 0.15f, w * 0.70f, h * 0.32f)
+                    lineTo(w * 0.70f, h * 0.46f)
+                }
+                drawPath(shackle, color, style = stroke)
+                drawRoundRect(
+                    color = color,
+                    topLeft = Offset(w * 0.22f, h * 0.46f),
+                    size = Size(w * 0.56f, h * 0.40f),
+                    cornerRadius = CornerRadius(w * 0.10f, w * 0.10f),
+                    style = stroke
+                )
+            }
         }
     }
 }
@@ -498,7 +549,11 @@ private fun CmpRecordingStrip(
     millis: Long,
     levels: List<Float>,
     slideDx: Float,
+    slideDy: Float,
     cancelling: Boolean,
+    locked: Boolean,
+    onCancelLocked: () -> Unit,
+    onSendLocked: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val secs = (millis / 1000L).toInt()
@@ -535,12 +590,23 @@ private fun CmpRecordingStrip(
             }
         }
         Spacer(Modifier.width(8.dp))
-        Text(
-            if (cancelling) "Release to cancel" else "< Slide",
-            color = if (cancelling) Red else Grey,
-            fontSize = 12.sp,
-            modifier = Modifier.graphicsLayer { translationX = slideDx.coerceAtMost(0f) * 0.15f }
-        )
+        if (locked) {
+            LinkButton("Cancel", Red) { onCancelLocked() }
+            Spacer(Modifier.width(10.dp))
+            LinkButton("Send", Yellow) { onSendLocked() }
+        } else {
+            val lockHint = slideDy < -12f
+            Text(
+                when {
+                    cancelling -> "Release to cancel"
+                    lockHint -> "↑ Lock"
+                    else -> "< Cancel"
+                },
+                color = if (cancelling) Red else if (lockHint) Yellow else Grey,
+                fontSize = 12.sp,
+                modifier = Modifier.graphicsLayer { translationX = slideDx.coerceAtMost(0f) * 0.15f }
+            )
+        }
     }
 }
 
@@ -610,15 +676,19 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
     var scheduledItems by remember { mutableStateOf(ScheduleStore.load(context, me.uid, start.id)) }
 
     var recording by remember { mutableStateOf(false) }
+    var recordingLocked by remember { mutableStateOf(false) }
     var recorder by remember { mutableStateOf<MediaRecorder?>(null) }
     var recordFile by remember { mutableStateOf<File?>(null) }
     var playingMsgId by remember { mutableStateOf<String?>(null) }
     var player by remember { mutableStateOf<MediaPlayer?>(null) }
     var recordMillis by remember { mutableStateOf(0L) }
     var slideDx by remember { mutableStateOf(0f) }
+    var slideDy by remember { mutableStateOf(0f) }
     val levels = remember { mutableStateListOf<Float>() }
     val haptic = LocalHapticFeedback.current
-    val cancelPx = with(LocalDensity.current) { 90.dp.toPx() }
+    val density = LocalDensity.current
+    val cancelPx = with(density) { 90.dp.toPx() }
+    val lockPx = with(density) { 68.dp.toPx() }
 
     var notesOpen by remember { mutableStateOf(false) }
     var sharedNotes by remember { mutableStateOf(listOf<SharedNote>()) }
@@ -904,16 +974,19 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
             }
             recorder = mr
             recordFile = outFile
+            recordingLocked = false
             recording = true
         } catch (_: Exception) {
             status = "Could not start recording."
             recording = false
+            recordingLocked = false
         }
     }
 
     fun cancelRecording() {
         if (!recording) return
         recording = false
+        recordingLocked = false
         val mr = recorder
         val file = recordFile
         recorder = null
@@ -926,6 +999,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
     fun stopAndSendRecording() {
         if (!recording) return
         recording = false
+        recordingLocked = false
         val mr = recorder
         val file = recordFile
         recorder = null
@@ -960,6 +1034,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
         if (!recording) {
             recordMillis = 0L
             slideDx = 0f
+            slideDy = 0f
             levels.clear()
             return@LaunchedEffect
         }
@@ -979,6 +1054,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
 
     val onMicDown by rememberUpdatedState(
         newValue = fun(): Boolean {
+            if (recordingLocked) return false
             if (sending || blocked || !memberOfChat) return false
             if (!hasAudioPermission(context)) {
                 audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
@@ -991,16 +1067,22 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
     )
 
     val onMicRelease by rememberUpdatedState(
-        newValue = fun(heldMillis: Long, dx: Float) {
-            if (!recording) return
+        newValue = fun(heldMillis: Long, dx: Float, dy: Float) {
+            if (!recording || recordingLocked) return
             when {
                 dx <= -cancelPx -> {
                     cancelRecording()
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 }
+                dy <= -lockPx -> {
+                    recordingLocked = true
+                    slideDx = 0f
+                    slideDy = 0f
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                }
                 heldMillis < 500L -> {
                     cancelRecording()
-                    status = "Hold the mic to record, then let go to send."
+                    status = "Hold to record, slide up to lock, or release to send."
                 }
                 else -> {
                     stopAndSendRecording()
@@ -2388,155 +2470,193 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                         .height(1.dp)
                         .background(Segment)
                 )
-                Row(
+                Column(
                     Modifier
                         .fillMaxWidth()
                         .background(Black)
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.Bottom
                 ) {
-                    if (recording) {
-                        CmpRecordingStrip(
-                            millis = recordMillis,
-                            levels = levels,
-                            slideDx = slideDx,
-                            cancelling = slideDx <= -cancelPx,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(36.dp)
-                        )
-                    } else {
-                        if (editingMsg == null) {
+                    AnimatedVisibility(visible = recording && !recordingLocked) {
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(end = 10.dp, top = 6.dp),
+                            contentAlignment = Alignment.CenterEnd
+                        ) {
+                            val lockActive = slideDy <= -lockPx
+                            Box(
+                                Modifier
+                                    .graphicsLayer {
+                                        translationY = (slideDy.coerceIn(-lockPx, 0f)) * 0.25f
+                                    }
+                                    .size(40.dp)
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(if (lockActive) Yellow else Card),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CmpGlyph(
+                                    CmpGlyphKind.LOCK,
+                                    if (lockActive) Black else Yellow,
+                                    Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.Bottom
+                    ) {
+                        if (recording) {
+                            CmpRecordingStrip(
+                                millis = recordMillis,
+                                levels = levels,
+                                slideDx = slideDx,
+                                slideDy = slideDy,
+                                cancelling = slideDx <= -cancelPx,
+                                locked = recordingLocked,
+                                onCancelLocked = { cancelRecording() },
+                                onSendLocked = { stopAndSendRecording() },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(36.dp)
+                            )
+                        } else {
+                            if (editingMsg == null) {
+                                Box(
+                                    Modifier
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .background(Segment)
+                                        .tap {
+                                            if (!sending) {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                attachOpen = !attachOpen
+                                            }
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    CmpGlyph(
+                                        CmpGlyphKind.PLUS,
+                                        Color.White,
+                                        Modifier
+                                            .size(18.dp)
+                                            .graphicsLayer { rotationZ = plusTurn }
+                                    )
+                                }
+                                Spacer(Modifier.width(8.dp))
+                            }
+                            Box(
+                                Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 36.dp)
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(Segment)
+                                    .padding(horizontal = 14.dp, vertical = 7.dp),
+                                contentAlignment = Alignment.CenterStart
+                            ) {
+                                if (draft.isEmpty()) {
+                                    Text("Message", color = Grey.copy(alpha = 0.75f), fontSize = 16.sp)
+                                }
+                                BasicTextField(
+                                    value = draft,
+                                    onValueChange = { next ->
+                                        draft = next
+                                        if (editingMsg == null) {
+                                            val now = System.currentTimeMillis()
+                                            if (next.isNotBlank() && now - lastTypingPing > 3_000L) {
+                                                lastTypingPing = now
+                                                setTyping(chat.id, me.uid, true)
+                                            } else if (next.isBlank() && lastTypingPing != 0L) {
+                                                lastTypingPing = 0L
+                                                setTyping(chat.id, me.uid, false)
+                                            }
+                                        }
+                                    },
+                                    textStyle = TextStyle(color = Color.White, fontSize = 16.sp),
+                                    cursorBrush = SolidColor(Yellow),
+                                    maxLines = 5,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                            if (editingMsg == null && draft.isNotBlank()) {
+                                Spacer(Modifier.width(8.dp))
+                                Box(
+                                    Modifier
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .background(Segment)
+                                        .tap { schedulePickerOpen = !schedulePickerOpen },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text("⏱", color = Yellow, fontSize = 16.sp)
+                                }
+                            }
+                        }
+
+                        Spacer(Modifier.width(8.dp))
+
+                        if (showMic && !recordingLocked) {
                             Box(
                                 Modifier
                                     .size(36.dp)
+                                    .graphicsLayer {
+                                        scaleX = micScale
+                                        scaleY = micScale
+                                    }
                                     .clip(CircleShape)
-                                    .background(Segment)
-                                    .tap {
-                                        if (!sending) {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            attachOpen = !attachOpen
+                                    .background(if (recording) Red else Yellow)
+                                    .pointerInput(Unit) {
+                                        awaitEachGesture {
+                                            val down = awaitFirstDown(requireUnconsumed = false)
+                                            val started = onMicDown()
+                                            if (!started) {
+                                                waitForUpOrCancellation()
+                                                return@awaitEachGesture
+                                            }
+                                            val downTime = System.currentTimeMillis()
+                                            var dx = 0f
+                                            var dy = 0f
+                                            while (true) {
+                                                val event = awaitPointerEvent()
+                                                val change = event.changes.firstOrNull { it.id == down.id }
+                                                    ?: event.changes.firstOrNull()
+                                                    ?: break
+                                                if (!change.pressed) break
+                                                dx += change.position.x - change.previousPosition.x
+                                                dy += change.position.y - change.previousPosition.y
+                                                slideDx = dx
+                                                slideDy = dy
+                                                change.consume()
+                                            }
+                                            onMicRelease(System.currentTimeMillis() - downTime, dx, dy)
                                         }
                                     },
                                 contentAlignment = Alignment.Center
                             ) {
                                 CmpGlyph(
-                                    CmpGlyphKind.PLUS,
-                                    Color.White,
-                                    Modifier
-                                        .size(18.dp)
-                                        .graphicsLayer { rotationZ = plusTurn }
+                                    CmpGlyphKind.VOICE,
+                                    if (recording) Color.White else Black,
+                                    Modifier.size(20.dp)
                                 )
                             }
-                            Spacer(Modifier.width(8.dp))
-                        }
-                        Box(
-                            Modifier
-                                .weight(1f)
-                                .heightIn(min = 36.dp)
-                                .clip(RoundedCornerShape(18.dp))
-                                .background(Segment)
-                                .padding(horizontal = 14.dp, vertical = 7.dp),
-                            contentAlignment = Alignment.CenterStart
-                        ) {
-                            if (draft.isEmpty()) {
-                                Text("Message", color = Grey.copy(alpha = 0.75f), fontSize = 16.sp)
-                            }
-                            BasicTextField(
-                                value = draft,
-                                onValueChange = { next ->
-                                    draft = next
-                                    if (editingMsg == null) {
-                                        val now = System.currentTimeMillis()
-                                        if (next.isNotBlank() && now - lastTypingPing > 3_000L) {
-                                            lastTypingPing = now
-                                            setTyping(chat.id, me.uid, true)
-                                        } else if (next.isBlank() && lastTypingPing != 0L) {
-                                            lastTypingPing = 0L
-                                            setTyping(chat.id, me.uid, false)
-                                        }
-                                    }
-                                },
-                                textStyle = TextStyle(color = Color.White, fontSize = 16.sp),
-                                cursorBrush = SolidColor(Yellow),
-                                maxLines = 5,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                        if (editingMsg == null && draft.isNotBlank()) {
-                            Spacer(Modifier.width(8.dp))
+                        } else if (!recordingLocked) {
                             Box(
                                 Modifier
                                     .size(36.dp)
                                     .clip(CircleShape)
-                                    .background(Segment)
-                                    .tap { schedulePickerOpen = !schedulePickerOpen },
+                                    .background(Yellow)
+                                    .tap { send() },
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text("⏱", color = Yellow, fontSize = 16.sp)
+                                Text(
+                                    if (sending) "…" else "↑",
+                                    color = Black,
+                                    fontSize = 18.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
                             }
-                        }
-                    }
-
-                    Spacer(Modifier.width(8.dp))
-
-                    if (showMic) {
-                        Box(
-                            Modifier
-                                .size(36.dp)
-                                .graphicsLayer {
-                                    scaleX = micScale
-                                    scaleY = micScale
-                                }
-                                .clip(CircleShape)
-                                .background(if (recording) Red else Yellow)
-                                .pointerInput(Unit) {
-                                    awaitEachGesture {
-                                        val down = awaitFirstDown(requireUnconsumed = false)
-                                        val started = onMicDown()
-                                        if (!started) {
-                                            waitForUpOrCancellation()
-                                            return@awaitEachGesture
-                                        }
-                                        val downTime = System.currentTimeMillis()
-                                        var dx = 0f
-                                        while (true) {
-                                            val event = awaitPointerEvent()
-                                            val change = event.changes.firstOrNull { it.id == down.id }
-                                                ?: event.changes.firstOrNull()
-                                                ?: break
-                                            if (!change.pressed) break
-                                            dx += change.position.x - change.previousPosition.x
-                                            slideDx = dx
-                                            change.consume()
-                                        }
-                                        onMicRelease(System.currentTimeMillis() - downTime, dx)
-                                    }
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                "●",
-                                color = if (recording) Color.White else Black,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    } else {
-                        Box(
-                            Modifier
-                                .size(36.dp)
-                                .clip(CircleShape)
-                                .background(Yellow)
-                                .tap { send() },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                if (sending) "…" else "↑",
-                                color = Black,
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.Bold
-                            )
                         }
                     }
                 }
