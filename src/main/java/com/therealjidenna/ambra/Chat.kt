@@ -8,33 +8,25 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.location.LocationManager
-import android.media.MediaPlayer
 import android.media.ExifInterface
+import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
 import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -49,9 +41,9 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
@@ -60,6 +52,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
@@ -67,16 +62,10 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -87,6 +76,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.google.firebase.firestore.DocumentSnapshot
@@ -107,9 +98,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
-import kotlin.math.abs
-import kotlin.math.cos
-import kotlin.math.sin
 import kotlin.math.sqrt
 
 private const val MAX_PHOTO_BYTES = 700_000
@@ -304,7 +292,7 @@ private fun rotateForExif(original: ByteArray, bitmap: Bitmap): Bitmap {
             ExifInterface.ORIENTATION_ROTATE_270 -> 270f
             else -> 0f
         }
-    } catch (e: Exception) {
+    } catch (_: Exception) {
         0f
     }
     if (degrees == 0f) return bitmap
@@ -316,8 +304,8 @@ private fun rotateForExif(original: ByteArray, bitmap: Bitmap): Bitmap {
 
 private fun shrinkPhoto(bytes: ByteArray): ByteArray? {
     var sample = 1
-    var width = 0
-    var height = 0
+    var width: Int
+    var height: Int
     while (sample <= 16) {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
@@ -371,7 +359,6 @@ private suspend fun publicKeysFor(uids: List<String>): Map<String, String> = wit
 private fun markRead(context: Context, chatId: String, uid: String) {
     val nowMillis = System.currentTimeMillis()
     val fields = mutableMapOf<String, Any>("lastRead" to mapOf(uid to nowMillis))
-    // "seen" is what other people see as the blue ticks. It is skipped when read receipts are off.
     if (AppSettings.readReceipts(context)) fields["seen"] = mapOf(uid to nowMillis)
     db().collection("chats").document(chatId).set(fields, SetOptions.merge())
 }
@@ -413,6 +400,149 @@ private fun readCurrentLocation(context: Context): String? {
 
 private fun inferOtherUid(chatId: String, myUid: String): String =
     chatId.split("_").firstOrNull { it.isNotBlank() && it != myUid }.orEmpty()
+
+private enum class CmpGlyphKind {
+    PHOTO, CAMERA, PIN, PLUS
+}
+
+@Composable
+private fun CmpAttachTile(
+    label: String,
+    kind: CmpGlyphKind,
+    onClick: () -> Unit
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier.tap(onClick)
+    ) {
+        Box(
+            Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .background(Segment),
+            contentAlignment = Alignment.Center
+        ) {
+            CmpGlyph(kind, Yellow, Modifier.size(22.dp))
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(label, color = Color.White, fontSize = 12.sp)
+    }
+}
+
+@Composable
+private fun CmpGlyph(
+    kind: CmpGlyphKind,
+    color: Color,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier) {
+        val w = size.width
+        val h = size.height
+        val stroke = Stroke(width = w * 0.11f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        when (kind) {
+            CmpGlyphKind.PLUS -> {
+                drawLine(color, Offset(w * 0.5f, h * 0.18f), Offset(w * 0.5f, h * 0.82f), stroke.width, StrokeCap.Round)
+                drawLine(color, Offset(w * 0.18f, h * 0.5f), Offset(w * 0.82f, h * 0.5f), stroke.width, StrokeCap.Round)
+            }
+            CmpGlyphKind.PHOTO -> {
+                drawRoundRect(
+                    color = color,
+                    topLeft = Offset(w * 0.12f, h * 0.18f),
+                    size = Size(w * 0.76f, h * 0.64f),
+                    cornerRadius = CornerRadius(w * 0.12f, w * 0.12f),
+                    style = stroke
+                )
+                drawCircle(color, radius = w * 0.08f, center = Offset(w * 0.34f, h * 0.38f))
+                val path = Path().apply {
+                    moveTo(w * 0.18f, h * 0.74f)
+                    lineTo(w * 0.42f, h * 0.52f)
+                    lineTo(w * 0.58f, h * 0.66f)
+                    lineTo(w * 0.70f, h * 0.54f)
+                    lineTo(w * 0.82f, h * 0.74f)
+                }
+                drawPath(path, color, style = stroke)
+            }
+            CmpGlyphKind.CAMERA -> {
+                drawRoundRect(
+                    color = color,
+                    topLeft = Offset(w * 0.12f, h * 0.28f),
+                    size = Size(w * 0.76f, h * 0.52f),
+                    cornerRadius = CornerRadius(w * 0.12f, w * 0.12f),
+                    style = stroke
+                )
+                val bump = Path().apply {
+                    moveTo(w * 0.34f, h * 0.28f)
+                    lineTo(w * 0.42f, h * 0.18f)
+                    lineTo(w * 0.58f, h * 0.18f)
+                    lineTo(w * 0.66f, h * 0.28f)
+                }
+                drawPath(bump, color, style = stroke)
+                drawCircle(color, radius = w * 0.15f, center = Offset(w * 0.5f, h * 0.54f), style = stroke)
+            }
+            CmpGlyphKind.PIN -> {
+                drawCircle(color, radius = w * 0.24f, center = Offset(w * 0.5f, h * 0.38f), style = stroke)
+                drawCircle(color, radius = w * 0.08f, center = Offset(w * 0.5f, h * 0.38f))
+                val tail = Path().apply {
+                    moveTo(w * 0.30f, h * 0.50f)
+                    lineTo(w * 0.5f, h * 0.86f)
+                    lineTo(w * 0.70f, h * 0.50f)
+                }
+                drawPath(tail, color, style = stroke)
+            }
+        }
+    }
+}
+
+@Composable
+private fun CmpRecordingStrip(
+    millis: Long,
+    levels: List<Float>,
+    slideDx: Float,
+    cancelling: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val secs = (millis / 1000L).toInt()
+    val timer = "%d:%02d".format(secs / 60, secs % 60)
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(18.dp))
+            .background(Segment)
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            Modifier
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(Red)
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(timer, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.width(10.dp))
+        Row(
+            Modifier.weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            levels.takeLast(24).forEach { lvl ->
+                Box(
+                    Modifier
+                        .width(2.dp)
+                        .height((6f + lvl * 18f).dp)
+                        .clip(RoundedCornerShape(1.dp))
+                        .background(if (cancelling) Red else Yellow)
+                )
+            }
+        }
+        Spacer(Modifier.width(8.dp))
+        Text(
+            if (cancelling) "Release to cancel" else "< Slide",
+            color = if (cancelling) Red else Grey,
+            fontSize = 12.sp,
+            modifier = Modifier.graphicsLayer { translationX = slideDx.coerceAtMost(0f) * 0.15f }
+        )
+    }
+}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -460,7 +590,6 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
     var selectedMsg by remember { mutableStateOf<Message?>(null) }
     var lastTypingPing by remember { mutableStateOf(0L) }
 
-    // Scheduled messages state
     var schedulePickerOpen by remember { mutableStateOf(false) }
     var attachOpen by remember { mutableStateOf(false) }
     var viewingPhoto by remember { mutableStateOf<ByteArray?>(null) }
@@ -480,7 +609,6 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
     var cameraFile by rememberSaveable { mutableStateOf<String?>(null) }
     var scheduledItems by remember { mutableStateOf(ScheduleStore.load(context, me.uid, start.id)) }
 
-    // Voice note recorder & player state
     var recording by remember { mutableStateOf(false) }
     var recorder by remember { mutableStateOf<MediaRecorder?>(null) }
     var recordFile by remember { mutableStateOf<File?>(null) }
@@ -492,7 +620,6 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
     val haptic = LocalHapticFeedback.current
     val cancelPx = with(LocalDensity.current) { 90.dp.toPx() }
 
-    // Shared notes state
     var notesOpen by remember { mutableStateOf(false) }
     var sharedNotes by remember { mutableStateOf(listOf<SharedNote>()) }
     var noteDraft by remember { mutableStateOf("") }
@@ -500,7 +627,6 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
     val cache = remember { mutableMapOf<String, Pair<String, Message>>() }
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
-
     val isAdmin = chat.group && chat.admin == me.uid
 
     fun nameOf(msg: Message): String =
@@ -536,7 +662,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                 db().collection("chats").whereArrayContains("members", me.uid).get().await()
             }
             forwardTargets = snap.documents.map { convoFrom(it) }.filter { it.id != chat.id }
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             forwardNote = "Could not load your chats."
         }
     }
@@ -646,14 +772,12 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
         }
         replyingTo = null
 
-        // One atomic batch: the chat summary and the message are saved together or not at all.
         val batch = db().batch()
         batch.set(chatRef, chatData, SetOptions.merge())
         batch.set(msgRef, msgPayload)
         try {
             withTimeout(20_000) { batch.commit().await() }
         } catch (_: TimeoutCancellationException) {
-            // Offline: Firestore keeps the write queued and sends it when the connection returns.
             status = "No connection. Your message will send when you're back online."
             return true
         }
@@ -747,7 +871,6 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                         dispatchPayload("text", item.text.toByteArray(Charsets.UTF_8), item.text.replace('\n', ' '))
                     }.getOrDefault(false)
                     if (!sent) {
-                        // Keep it and try again shortly instead of losing it.
                         val retry = item.copy(sendAtMillis = System.currentTimeMillis() + 30_000L)
                         scheduledItems = (scheduledItems + retry).sortedBy { it.sendAtMillis }
                         ScheduleStore.saveAll(context, me.uid, chat.id, scheduledItems)
@@ -830,11 +953,9 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
     val audioPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        // Recording is hold-to-record, so after the permission prompt the person holds the mic again.
         if (!granted) status = "Microphone permission needed for voice notes."
     }
 
-    // Keeps the recording timer and the waveform moving, and stops at the time limit.
     LaunchedEffect(recording) {
         if (!recording) {
             recordMillis = 0L
@@ -856,7 +977,6 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
         }
     }
 
-    // Called when a finger goes down on the mic. True means recording has started.
     val onMicDown by rememberUpdatedState(
         newValue = fun(): Boolean {
             if (sending || blocked || !memberOfChat) return false
@@ -870,7 +990,6 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
         }
     )
 
-    // Called when the finger lifts: slide left to cancel, a quick tap is ignored, otherwise it sends.
     val onMicRelease by rememberUpdatedState(
         newValue = fun(heldMillis: Long, dx: Float) {
             if (!recording) return
@@ -1027,9 +1146,6 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
         }
     }
 
-    // The chat document only exists after the first message is sent. Rules deny reading
-    // messages of a chat that does not exist yet, and a denied listener stops for good,
-    // so the message listeners wait until the chat exists.
     var chatReady by remember { mutableStateOf(start.updatedAtMillis > 0L) }
 
     DisposableEffect(chat.id, me.uid) {
@@ -1184,8 +1300,6 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
             }
         }
         if (storageMode == StorageMode.PHONE && decoded.isNotEmpty()) {
-            // Received messages are saved on this phone and their cloud copy is then removed,
-            // so remember them here or they vanish from the screen on the next update.
             val known = LinkedHashMap<String, Message>()
             for (m in localMessages) known[m.id] = m
             for (m in decoded) known[m.id] = m
@@ -1437,7 +1551,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                 db().collection("chats").document(chat.id)
                     .collection("messages").document(msg.id)
                     .delete().await()
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 status = "Could not unsend message."
             }
         }
@@ -1465,7 +1579,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                 db().collection("chats").document(chat.id)
                     .update("groupName", clean).await()
                 renamingGroup = false
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 status = "Could not rename group."
             }
         }
@@ -1494,7 +1608,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                     addingMember = false
                     status = ""
                 }
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 status = "Could not add member."
             }
         }
@@ -1543,7 +1657,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                 else ref.set(mapOf("at" to FieldValue.serverTimestamp())).await()
                 confirmBlock = false
                 menuOpen = false
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 status = "Could not update block list."
             }
         }
@@ -1556,7 +1670,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                 confirmLeave = false
                 menuOpen = false
                 onBack()
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 status = "Could not leave group."
             }
         }
@@ -2349,4 +2463,84 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }
-                   
+                        if (editingMsg == null && draft.isNotBlank()) {
+                            Spacer(Modifier.width(8.dp))
+                            Box(
+                                Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(Segment)
+                                    .tap { schedulePickerOpen = !schedulePickerOpen },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("⏱", color = Yellow, fontSize = 16.sp)
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.width(8.dp))
+
+                    if (showMic) {
+                        Box(
+                            Modifier
+                                .size(36.dp)
+                                .graphicsLayer {
+                                    scaleX = micScale
+                                    scaleY = micScale
+                                }
+                                .clip(CircleShape)
+                                .background(if (recording) Red else Yellow)
+                                .pointerInput(Unit) {
+                                    awaitEachGesture {
+                                        val down = awaitFirstDown(requireUnconsumed = false)
+                                        val started = onMicDown()
+                                        if (!started) {
+                                            waitForUpOrCancellation()
+                                            return@awaitEachGesture
+                                        }
+                                        val downTime = System.currentTimeMillis()
+                                        var dx = 0f
+                                        while (true) {
+                                            val event = awaitPointerEvent()
+                                            val change = event.changes.firstOrNull { it.id == down.id }
+                                                ?: event.changes.firstOrNull()
+                                                ?: break
+                                            if (!change.pressed) break
+                                            dx += change.position.x - change.previousPosition.x
+                                            slideDx = dx
+                                            change.consume()
+                                        }
+                                        onMicRelease(System.currentTimeMillis() - downTime, dx)
+                                    }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                "●",
+                                color = if (recording) Color.White else Black,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    } else {
+                        Box(
+                            Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(Yellow)
+                                .tap { send() },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                if (sending) "…" else "↑",
+                                color = Black,
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
