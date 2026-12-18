@@ -12,17 +12,13 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -106,6 +102,14 @@ fun AmbraApp() {
     var user by remember { mutableStateOf(auth.currentUser) }
     val context = LocalContext.current
 
+    DisposableEffect(auth) {
+        val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
+            user = firebaseAuth.currentUser
+        }
+        auth.addAuthStateListener(listener)
+        onDispose { auth.removeAuthStateListener(listener) }
+    }
+
     LaunchedEffect(user?.uid) {
         if (user != null) {
             MessageWatcher.start(context)
@@ -166,7 +170,7 @@ private fun AuthScreen(auth: FirebaseAuth, onDone: () -> Unit) {
                 auth.sendPasswordResetEmail(email.trim()).await()
                 // Same message whether or not the email has an account, so nobody can probe for accounts.
                 notice = "If that email has an Ambra account, a reset link is on its way. Check spam too."
-            } catch (e: FirebaseAuthInvalidUserException) {
+            } catch (_: FirebaseAuthInvalidUserException) {
                 notice = "If that email has an Ambra account, a reset link is on its way. Check spam too."
             } catch (e: Exception) {
                 error = friendly(e)
