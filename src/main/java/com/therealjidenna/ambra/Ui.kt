@@ -1,6 +1,7 @@
 package com.therealjidenna.ambra
 
 import android.content.Context
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -13,7 +14,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -115,12 +118,18 @@ fun Field(
     keyboardType: KeyboardType = KeyboardType.Text,
     secret: Boolean = false
 ) {
+    var shown by remember { mutableStateOf(false) }
     TextField(
         value = value,
         onValueChange = onValueChange,
         placeholder = { Text(placeholder, color = Grey) },
         singleLine = true,
-        visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
+        trailingIcon = if (secret) {
+            { EyeIcon(open = shown) { shown = !shown } }
+        } else {
+            null
+        },
+        visualTransformation = if (secret && !shown) PasswordVisualTransformation() else VisualTransformation.None,
         keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
         colors = TextFieldDefaults.colors(
             focusedTextColor = Color.White,
@@ -133,6 +142,35 @@ fun Field(
         ),
         modifier = Modifier.fillMaxWidth()
     )
+}
+
+/** The show / hide eye at the end of password fields. A slash means the text is hidden. */
+@Composable
+private fun EyeIcon(open: Boolean, onClick: () -> Unit) {
+    Canvas(
+        Modifier
+            .size(48.dp)
+            .tap(onClick)
+            .padding(12.dp)
+    ) {
+        val w = size.width
+        val h = size.height
+        val lid = Path().apply {
+            moveTo(0f, h / 2f)
+            quadraticBezierTo(w / 2f, -h * 0.3f, w, h / 2f)
+            quadraticBezierTo(w / 2f, h * 1.3f, 0f, h / 2f)
+            close()
+        }
+        drawPath(lid, Grey)
+        drawCircle(Black, radius = h * 0.30f, center = Offset(w / 2f, h / 2f))
+        drawCircle(Grey, radius = h * 0.16f, center = Offset(w / 2f, h / 2f))
+        if (!open) {
+            val from = Offset(w * 0.05f, h * 1.0f)
+            val to = Offset(w * 0.95f, 0f)
+            drawLine(Black, from, to, strokeWidth = 7.dp.toPx())
+            drawLine(Grey, from, to, strokeWidth = 3.dp.toPx())
+        }
+    }
 }
 
 @Composable
