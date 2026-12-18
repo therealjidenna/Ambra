@@ -33,7 +33,15 @@ enum class ThemePreset(
     AMBRA_GOLD("Ambra Gold", Color(0xFFFFD60A), Color(0xFF1C1C1E), Color(0xFF2C2C2E)),
     EMERALD("Emerald", Color(0xFF30D158), Color(0xFF14211A), Color(0xFF1E3328)),
     COBALT("Cobalt", Color(0xFF0A84FF), Color(0xFF141C26), Color(0xFF1E2B3A)),
-    CRIMSON("Crimson", Color(0xFFFF453A), Color(0xFF241618), Color(0xFF362023))
+    CRIMSON("Crimson", Color(0xFFFF453A), Color(0xFF241618), Color(0xFF362023)),
+    VIOLET("Violet", Color(0xFFBF5AF2), Color(0xFF1F1626), Color(0xFF2E2038)),
+    BLUSH("Blush", Color(0xFFFF8FB8), Color(0xFF261A20), Color(0xFF3A2830)),
+    SUNSET("Sunset", Color(0xFFFF9F0A), Color(0xFF261C10), Color(0xFF3A2B18)),
+    OCEAN("Ocean", Color(0xFF40C8E0), Color(0xFF121F24), Color(0xFF1D3039)),
+    MINT("Mint", Color(0xFF66D4CF), Color(0xFF132220), Color(0xFF1E3532)),
+    INDIGO("Indigo", Color(0xFF7D7AFF), Color(0xFF171726), Color(0xFF23233A)),
+    LIME("Lime", Color(0xFFA6E22E), Color(0xFF1B2210), Color(0xFF2A3418)),
+    SILVER("Silver", Color(0xFFE5E5EA), Color(0xFF1C1C1E), Color(0xFF2C2C2E))
 }
 
 val Black = Color(0xFF000000)
