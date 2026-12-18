@@ -1,17 +1,17 @@
 package com.therealjidenna.ambra
 
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
-import android.content.Intent
 import android.util.Base64
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import androidx.fragment.app.FragmentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -24,7 +24,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
-import android.widget.Toast
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,6 +39,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.fragment.app.FragmentActivity
 import com.google.android.gms.tasks.Task
 import com.google.firebase.auth.EmailAuthProvider
 import com.google.firebase.auth.FirebaseAuth
@@ -63,8 +63,6 @@ import java.util.Locale
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-/* ---------- Shared data ---------- */
-
 const val MAX_GROUP = 20
 private const val MAX_AVATAR_BYTES = 140_000
 
@@ -80,7 +78,6 @@ data class Me(
 
 data class Person(val uid: String, val username: String, val name: String)
 
-/** A one-to-one chat or a group. */
 data class Convo(
     val id: String,
     val group: Boolean,
@@ -102,15 +99,11 @@ data class Convo(
     val seenMillis: Map<String, Long> = emptyMap()
 ) {
     fun other(myUid: String): String = members.firstOrNull { it != myUid }.orEmpty()
-
-    fun title(myUid: String): String =
-        if (group) groupName else names[other(myUid)] ?: "Chat"
+    fun title(myUid: String): String = if (group) groupName else names[other(myUid)] ?: "Chat"
 }
 
 private class MessageHit(val chat: Convo, val snippet: String)
-
 private class UsernameTaken : Exception("That username is taken. Try another.")
-
 private val usernameRule = Regex("[a-z0-9_]{3,20}")
 
 fun db() = FirebaseFirestore.getInstance()
@@ -150,26 +143,15 @@ private fun encodeAvatarBitmap(rawBytes: ByteArray): String? {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
     if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-
     var sample = 1
-    while (bounds.outWidth / sample > 512 || bounds.outHeight / sample > 512) {
-        sample *= 2
-    }
-    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-    val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, opts) ?: return null
+    while (bounds.outWidth / sample > 512 || bounds.outHeight / sample > 512) sample *= 2
+    val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
     val side = minOf(decoded.width, decoded.height)
-    val startX = ((decoded.width - side) / 2).coerceAtLeast(0)
-    val startY = ((decoded.height - side) / 2).coerceAtLeast(0)
-    val cropped = Bitmap.createBitmap(decoded, startX, startY, side, side)
+    val cropped = Bitmap.createBitmap(decoded, ((decoded.width - side) / 2).coerceAtLeast(0), ((decoded.height - side) / 2).coerceAtLeast(0), side, side)
     val targetSide = minOf(side, 256)
-    val scaled = if (side > targetSide) {
-        Bitmap.createScaledBitmap(cropped, targetSide, targetSide, true)
-    } else {
-        cropped
-    }
+    val scaled = if (side > targetSide) Bitmap.createScaledBitmap(cropped, targetSide, targetSide, true) else cropped
     if (scaled !== cropped) cropped.recycle()
     if (decoded !== scaled && decoded !== cropped) decoded.recycle()
-
     var quality = 80
     val out = ByteArrayOutputStream()
     while (quality >= 35) {
@@ -184,36 +166,14 @@ private fun encodeAvatarBitmap(rawBytes: ByteArray): String? {
 }
 
 @Composable
-private fun AvatarBadge(
-    label: String,
-    avatarB64: String,
-    sizeDp: Int = 42
-) {
+private fun AvatarBadge(label: String, avatarB64: String, sizeDp: Int = 42) {
     val bmp = remember(avatarB64) { decodeAvatarBitmap(avatarB64) }
     val initial = label.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "?"
     if (bmp != null) {
-        Image(
-            bitmap = bmp.asImageBitmap(),
-            contentDescription = "Avatar",
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .size(sizeDp.dp)
-                .clip(CircleShape)
-        )
+        Image(bitmap = bmp.asImageBitmap(), contentDescription = "Avatar", contentScale = ContentScale.Crop, modifier = Modifier.size(sizeDp.dp).clip(CircleShape))
     } else {
-        Box(
-            Modifier
-                .size(sizeDp.dp)
-                .clip(CircleShape)
-                .background(Segment),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                initial,
-                color = Yellow,
-                fontSize = (sizeDp * 0.42f).sp,
-                fontWeight = FontWeight.Bold
-            )
+        Box(Modifier.size(sizeDp.dp).clip(CircleShape).background(Segment), contentAlignment = Alignment.Center) {
+            Text(initial, color = Yellow, fontSize = (sizeDp * 0.42f).sp, fontWeight = FontWeight.Bold)
         }
     }
 }
@@ -241,8 +201,7 @@ fun convoFrom(doc: DocumentSnapshot) = Convo(
 
 private fun formatPreviewTime(millis: Long): String {
     if (millis <= 0L) return ""
-    val now = System.currentTimeMillis()
-    val diff = (now - millis).coerceAtLeast(0L)
+    val diff = (System.currentTimeMillis() - millis).coerceAtLeast(0L)
     return when {
         diff < 60_000L -> "Now"
         diff < 24 * 60 * 60_000L -> SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(millis))
@@ -252,12 +211,10 @@ private fun formatPreviewTime(millis: Long): String {
 }
 
 private fun decryptPreviewText(uid: String, chat: Convo): String {
+    if (chat.lastKind == "deleted") return "Message deleted"
     if (chat.lastBody.isEmpty() || chat.lastIv.isEmpty()) return ""
     val wrapped = chat.lastKeys[uid] ?: return ""
-    val plain = runCatching {
-        val body = Base64.decode(chat.lastBody, Base64.NO_WRAP)
-        Crypto.decrypt(uid, chat.lastIv, body, wrapped)
-    }.getOrNull() ?: return ""
+    val plain = runCatching { Crypto.decrypt(uid, chat.lastIv, Base64.decode(chat.lastBody, Base64.NO_WRAP), wrapped) }.getOrNull() ?: return ""
     val prefix = if (chat.lastSender == uid) "You: " else ""
     return when (chat.lastKind) {
         "photo" -> "${prefix}Photo"
@@ -270,17 +227,13 @@ private fun decryptPreviewText(uid: String, chat: Convo): String {
 private const val PIN_LETTERS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
 private val pinRule = Regex("[A-Z0-9]{8}")
 
-/** Shows a PIN as two groups of four, like K7QM-29XD. */
 fun formatPin(pin: String): String = pin.chunked(4).joinToString("-")
 
-/** Finds someone by their PIN first, then by exact username. Returns null if nobody matches. */
 suspend fun findPerson(text: String): Person? {
     val typed = text.trim().removePrefix("@")
     val pin = typed.uppercase().replace("-", "").replace(" ", "")
     if (pin.matches(pinRule)) {
-        val hit = withTimeout(20_000) {
-            db().collection("pins").document(pin).get().await()
-        }
+        val hit = withTimeout(20_000) { db().collection("pins").document(pin).get().await() }
         val pinUid = hit.getString("uid")
         if (pinUid != null) {
             val pinUsername = hit.getString("username").orEmpty()
@@ -289,9 +242,7 @@ suspend fun findPerson(text: String): Person? {
     }
     val wanted = typed.lowercase()
     if (!wanted.matches(usernameRule)) return null
-    val found = withTimeout(20_000) {
-        db().collection("usernames").document(wanted).get().await()
-    }
+    val found = withTimeout(20_000) { db().collection("usernames").document(wanted).get().await() }
     val uid = found.getString("uid") ?: return null
     return Person(uid, wanted, found.getString("name") ?: wanted)
 }
@@ -303,39 +254,28 @@ fun leaveGroup(chat: Convo, myUid: String): Task<Void> {
     return db().collection("chats").document(chat.id).update(changes)
 }
 
-/* ---------- Username & Onboarding Storage ---------- */
-
 private const val NAME_CHANGES_PER_MONTH = 4
 private const val USERNAME_CHANGES_PER_MONTH = 2
 private const val MONTH_MS = 30L * 24 * 60 * 60 * 1000
 
-/** Times this person changed one kind of name (display name or username) in the last 30 days. */
 private fun recentChanges(doc: DocumentSnapshot, field: String): List<Long> {
     val now = System.currentTimeMillis()
-    return (doc.get(field) as? List<*>).orEmpty()
-        .mapNotNull { (it as? Number)?.toLong() }
-        .filter { now - it < MONTH_MS }
+    return (doc.get(field) as? List<*>).orEmpty().mapNotNull { (it as? Number)?.toLong() }.filter { now - it < MONTH_MS }
 }
 
-/** The day the oldest recent change drops out of the monthly count. */
-private fun nextChangeText(recent: List<Long>): String {
-    val next = (recent.minOrNull() ?: 0L) + MONTH_MS
-    return SimpleDateFormat("d MMM", Locale.getDefault()).format(Date(next))
-}
+private fun nextChangeText(recent: List<Long>): String =
+    SimpleDateFormat("d MMM", Locale.getDefault()).format(Date((recent.minOrNull() ?: 0L) + MONTH_MS))
 
-/** Updates the name and username copies stored inside this person's chats. */
 private suspend fun syncChatIdentity(uid: String, name: String?, username: String?) {
     val mine = db().collection("chats").whereArrayContains("members", uid).get().await()
     for (doc in mine.documents) {
         val changes = mutableMapOf<String, Any>()
         if (name != null) changes["names.$uid"] = name
         if (username != null) changes["usernames.$uid"] = username
-        if (changes.isEmpty()) continue
-        runCatching { doc.reference.update(changes).await() }
+        if (changes.isNotEmpty()) runCatching { doc.reference.update(changes).await() }
     }
 }
 
-/** Moves this account to a new username, within the monthly limit. */
 private suspend fun changeUsername(user: FirebaseUser, me: Me, wanted: String): Me {
     val publicKey = withContext(Dispatchers.Default) { Crypto.publicKey(user.uid) }
     val oldEntry = db().collection("usernames").document(me.username)
@@ -347,73 +287,43 @@ private suspend fun changeUsername(user: FirebaseUser, me: Me, wanted: String): 
             val mine = transaction.get(profile)
             val recent = recentChanges(mine, "usernameChanges")
             val owner = transaction.get(newEntry).getString("uid")
-            if (recent.size >= USERNAME_CHANGES_PER_MONTH) {
-                limitText = nextChangeText(recent)
-                false
-            } else if (owner != null && owner != user.uid) {
-                false
-            } else {
+            if (recent.size >= USERNAME_CHANGES_PER_MONTH) { limitText = nextChangeText(recent); false }
+            else if (owner != null && owner != user.uid) false
+            else {
                 transaction.set(newEntry, mapOf("uid" to user.uid, "name" to me.name, "publicKey" to publicKey))
                 transaction.delete(oldEntry)
-                transaction.set(
-                    profile,
-                    mapOf(
-                        "username" to wanted,
-                        "usernameChanges" to (recent + System.currentTimeMillis())
-                    ),
-                    SetOptions.merge()
-                )
+                transaction.set(profile, mapOf("username" to wanted, "usernameChanges" to (recent + System.currentTimeMillis())), SetOptions.merge())
                 true
             }
         }.await()
     }
     if (!done) {
-        if (limitText.isNotEmpty()) {
-            throw Exception("You can change your username $USERNAME_CHANGES_PER_MONTH times a month. Try again on $limitText.")
-        }
+        if (limitText.isNotEmpty()) throw Exception("You can change your username $USERNAME_CHANGES_PER_MONTH times a month. Try again on $limitText.")
         throw UsernameTaken()
     }
-    if (me.pin.isNotEmpty()) {
-        runCatching {
-            db().collection("pins").document(me.pin)
-                .set(mapOf("username" to wanted), SetOptions.merge()).await()
-        }
-    }
+    if (me.pin.isNotEmpty()) runCatching { db().collection("pins").document(me.pin).set(mapOf("username" to wanted), SetOptions.merge()).await() }
     runCatching { syncChatIdentity(user.uid, null, wanted) }
     return me.copy(username = wanted)
 }
 
-/** Reserves the username for this account and publishes its public key. */
 private suspend fun claim(user: FirebaseUser, username: String): Me {
     val name = user.displayName.orEmpty().ifBlank { username }
     val publicKey = withContext(Dispatchers.Default) { Crypto.publicKey(user.uid) }
     val entry = db().collection("usernames").document(username)
     val profile = db().collection("users").document(user.uid)
-    var bio = ""
-    var statusNote = "Available"
-    var avatarB64 = ""
+    var bio = ""; var statusNote = "Available"; var avatarB64 = ""
     val claimed = withTimeout(20_000) {
         db().runTransaction { transaction ->
             val existingProfile = transaction.get(profile)
             bio = existingProfile.getString("bio").orEmpty()
             statusNote = existingProfile.getString("statusNote").orEmpty().ifBlank { "Available" }
             avatarB64 = existingProfile.getString("avatarB64").orEmpty()
-
             val owner = transaction.get(entry).getString("uid")
-            if (owner != null && owner != user.uid) {
-                false
-            } else {
+            if (owner != null && owner != user.uid) false
+            else {
                 transaction.set(entry, mapOf("uid" to user.uid, "name" to name, "publicKey" to publicKey))
                 val mergedName = existingProfile.getString("name").orEmpty().ifBlank { name }
-                transaction.set(
-                    profile,
-                    mapOf(
-                        "name" to mergedName,
-                        "username" to username,
-                        "statusNote" to statusNote
-                    ),
-                    SetOptions.merge()
-                )
+                transaction.set(profile, mapOf("name" to mergedName, "username" to username, "statusNote" to statusNote), SetOptions.merge())
                 true
             }
         }.await()
@@ -423,25 +333,19 @@ private suspend fun claim(user: FirebaseUser, username: String): Me {
     return Me(user.uid, username, name, bio, statusNote, avatarB64, pin)
 }
 
-/** Gives this account its permanent PIN the first time, and returns it every time after. */
 private suspend fun ensurePin(uid: String, name: String, username: String, publicKey: String): String {
     val profile = db().collection("users").document(uid)
     val saved = withTimeout(20_000) { profile.get().await() }.getString("pin")
     if (!saved.isNullOrEmpty()) return saved
-
     val random = SecureRandom()
     repeat(8) {
         val pin = (1..8).map { PIN_LETTERS[random.nextInt(PIN_LETTERS.length)] }.joinToString("")
         val entry = db().collection("pins").document(pin)
         val made = withTimeout(20_000) {
             db().runTransaction { transaction ->
-                if (transaction.get(entry).exists()) {
-                    false
-                } else {
-                    transaction.set(
-                        entry,
-                        mapOf("uid" to uid, "name" to name, "username" to username, "publicKey" to publicKey)
-                    )
+                if (transaction.get(entry).exists()) false
+                else {
+                    transaction.set(entry, mapOf("uid" to uid, "name" to name, "username" to username, "publicKey" to publicKey))
                     transaction.set(profile, mapOf("pin" to pin), SetOptions.merge())
                     true
                 }
@@ -453,45 +357,12 @@ private suspend fun ensurePin(uid: String, name: String, username: String, publi
 }
 
 @Composable
-private fun UsernameScreen(
-    auth: FirebaseAuth,
-    user: FirebaseUser,
-    onSignedOut: () -> Unit,
-    onClaimed: (Me) -> Unit
-) {
+private fun UsernameScreen(auth: FirebaseAuth, user: FirebaseUser, onSignedOut: () -> Unit, onClaimed: (Me) -> Unit) {
     var username by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-
-    fun submit() {
-        val wanted = username.trim().removePrefix("@").lowercase()
-        if (!wanted.matches(usernameRule)) {
-            error = "Username: 3 to 20 lowercase letters, numbers or _."
-            return
-        }
-        error = ""
-        busy = true
-        scope.launch {
-            try {
-                val claimed = claim(user, wanted)
-                onClaimed(claimed)
-            } catch (e: UsernameTaken) {
-                error = e.message ?: "That username is taken."
-                busy = false
-            } catch (e: Exception) {
-                error = "Could not save username. ${e.localizedMessage}"
-                busy = false
-            }
-        }
-    }
-
-    Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp)
-    ) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
         Spacer(Modifier.height(40.dp))
         Title("Choose a Username")
         Subtitle("Pick a unique username so friends can find you.")
@@ -499,83 +370,45 @@ private fun UsernameScreen(
         Group { Field(username, { username = it }, "Username") }
         ErrorText(error)
         Spacer(Modifier.height(20.dp))
-        PrimaryButton(if (busy) "Please wait..." else "Continue", !busy) { submit() }
-        Spacer(Modifier.height(8.dp))
-        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-            LinkButton("Log out") {
-                auth.signOut()
-                onSignedOut()
+        PrimaryButton(if (busy) "Please wait..." else "Continue", !busy) {
+            val wanted = username.trim().removePrefix("@").lowercase()
+            if (!wanted.matches(usernameRule)) { error = "Username: 3 to 20 lowercase letters, numbers or _."; return@PrimaryButton }
+            error = ""; busy = true
+            scope.launch {
+                try { onClaimed(claim(user, wanted)) }
+                catch (e: UsernameTaken) { error = e.message ?: "That username is taken."; busy = false }
+                catch (e: Exception) { error = "Could not save username. ${e.localizedMessage}"; busy = false }
             }
         }
+        Spacer(Modifier.height(8.dp))
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { LinkButton("Log out") { auth.signOut(); onSignedOut() } }
         Spacer(Modifier.height(24.dp))
     }
 }
 
 @Composable
-private fun StoragePickerScreen(
-    me: Me,
-    onDone: (StorageMode) -> Unit
-) {
+private fun StoragePickerScreen(me: Me, onDone: (StorageMode) -> Unit) {
     val context = LocalContext.current
     var selected by remember { mutableStateOf(LocalStore.mode(context, me.uid)) }
-
-    Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp)
-    ) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
         Spacer(Modifier.height(40.dp))
         Title("Where to Store Chats?")
         Subtitle("Choose how messages are kept for @${me.username}. You can change this anytime in Account.")
         Spacer(Modifier.height(24.dp))
-
         StorageMode.entries.forEach { mode ->
             val active = mode == selected
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(if (active) Segment else Card)
-                    .tap { selected = mode }
-                    .padding(16.dp)
-            ) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        if (mode == StorageMode.CLOUD) "Cloud Storage" else "Phone Storage",
-                        color = Color.White,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Box(
-                        Modifier
-                            .size(12.dp)
-                            .clip(CircleShape)
-                            .background(if (active) Yellow else Grey.copy(alpha = 0.35f))
-                    )
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(if (active) Segment else Card).tap { selected = mode }.padding(16.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (mode == StorageMode.CLOUD) "Cloud Storage" else "Phone Storage", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                    Box(Modifier.size(12.dp).clip(CircleShape).background(if (active) Yellow else Grey.copy(alpha = 0.35f)))
                 }
                 Spacer(Modifier.height(6.dp))
-                Text(
-                    if (mode == StorageMode.CLOUD)
-                        "Encrypted chat history stays stored in the cloud so you can access conversations across sessions."
-                    else
-                        "Messages are saved locally on this phone and removed from the server once delivered.",
-                    color = Grey,
-                    fontSize = 14.sp
-                )
+                Text(if (mode == StorageMode.CLOUD) "Encrypted chat history stays stored in the cloud." else "Messages are saved locally on this phone and removed from the server once delivered.", color = Grey, fontSize = 14.sp)
             }
             Spacer(Modifier.height(12.dp))
         }
-
         Spacer(Modifier.height(16.dp))
-        PrimaryButton("Continue", true) {
-            LocalStore.setMode(context, me.uid, selected)
-            onDone(selected)
-        }
+        PrimaryButton("Continue", true) { LocalStore.setMode(context, me.uid, selected); onDone(selected) }
         Spacer(Modifier.height(24.dp))
     }
 }
@@ -609,132 +442,40 @@ fun HomeScreen(auth: FirebaseAuth, user: FirebaseUser, onSignedOut: () -> Unit) 
     LaunchedEffect(user.uid, attempt) {
         error = ""
         try {
-            val profile = withTimeout(20_000) {
-                db().collection("users").document(user.uid).get().await()
-            }
+            val profile = withTimeout(20_000) { db().collection("users").document(user.uid).get().await() }
             val saved = profile.getString("username")
-            val wanted = saved
-            if (wanted != null) {
-                val claimed = claim(user, wanted)
-                me = claimed
+            if (saved != null) {
+                me = claim(user, saved)
                 needsStoragePick = !LocalStore.hasPickedMode(context, user.uid)
-            } else {
-                needsName = true
-            }
-        } catch (e: UsernameTaken) {
-            needsName = true
-        } catch (e: Exception) {
-            error = "Could not connect. ${e.localizedMessage}"
-        }
+            } else needsName = true
+        } catch (_: UsernameTaken) { needsName = true }
+        catch (e: Exception) { error = "Could not connect. ${e.localizedMessage}" }
     }
 
     val current = me
     val openChat = open
     when {
-        showBluetooth -> {
-            BackHandler {
-                BluetoothMesh.disconnect()
-                showBluetooth = false
-            }
-            BluetoothScreen(current ?: fallbackMe) { showBluetooth = false }
+        showBluetooth -> { BackHandler { BluetoothMesh.disconnect(); showBluetooth = false }; BluetoothScreen(current ?: fallbackMe) { showBluetooth = false } }
+        current == null && needsName -> UsernameScreen(auth, user, onSignedOut) { me = it; needsName = false; needsStoragePick = !LocalStore.hasPickedMode(context, user.uid) }
+        current != null && needsStoragePick -> StoragePickerScreen(current) { needsStoragePick = false }
+        current == null -> Column(Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+            if (error.isEmpty()) Text("Connecting...", color = Grey, fontSize = 17.sp)
+            else { ErrorText(error); Spacer(Modifier.height(12.dp)); LinkButton("Use Bluetooth (Offline)", Yellow) { showBluetooth = true }; LinkButton("Try again") { attempt++ }; LinkButton("Log out") { auth.signOut(); onSignedOut() } }
         }
-        current == null && needsName -> UsernameScreen(auth, user, onSignedOut) { claimed ->
-            me = claimed
-            needsName = false
-            needsStoragePick = !LocalStore.hasPickedMode(context, user.uid)
-        }
-        current != null && needsStoragePick -> StoragePickerScreen(current) {
-            needsStoragePick = false
-        }
-        current == null -> Column(
-            Modifier.fillMaxSize().padding(20.dp),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            if (error.isEmpty()) {
-                Text("Connecting...", color = Grey, fontSize = 17.sp)
-            } else {
-                ErrorText(error)
-                Spacer(Modifier.height(12.dp))
-                LinkButton("Use Bluetooth (Offline)", Yellow) { showBluetooth = true }
-                LinkButton("Try again") { attempt++ }
-                LinkButton("Log out") {
-                    auth.signOut()
-                    onSignedOut()
-                }
-            }
-        }
-        openChat != null -> key(openChat.id) {
-            BackHandler { open = null }
-            ChatScreen(current, openChat) { open = null }
-        }
+        openChat != null -> key(openChat.id) { BackHandler { open = null }; ChatScreen(current, openChat) { open = null } }
         profileChat != null -> {
             val chatForProfile = profileChat!!
             BackHandler { profileChat = null }
-            ContactProfileScreen(
-                chat = chatForProfile,
-                myUid = current.uid,
-                onBack = { profileChat = null },
-                onMessage = {
-                    profileChat = null
-                    open = chatForProfile
-                }
-            )
+            ContactProfileScreen(chatForProfile, current.uid, { profileChat = null }) { profileChat = null; open = chatForProfile }
         }
-        newGroup -> {
-            BackHandler { newGroup = false }
-            NewGroupScreen(current, onBack = { newGroup = false }) {
-                newGroup = false
-                open = it
-            }
-        }
-        showAdmin -> {
-            BackHandler { showAdmin = false }
-            AdminScreen(current) { showAdmin = false }
-        }
-        showAccount -> {
-            BackHandler { showAccount = false }
-            AccountScreen(
-                auth = auth,
-                user = user,
-                me = current,
-                onProfileUpdated = { updated -> me = updated },
-                onBack = { showAccount = false },
-                onSignedOut = onSignedOut,
-                onAdmin = { showAdmin = true }
-            )
-        }
-        showStarred -> {
-            BackHandler { showStarred = false }
-            StarredScreen(current, onBack = { showStarred = false }) { convo ->
-                showStarred = false
-                showSettings = false
-                open = convo
-            }
-        }
-        showSettings -> {
-            BackHandler { showSettings = false }
-            SettingsScreen(
-                me = current,
-                isAdmin = adminUser,
-                onBack = { showSettings = false },
-                onAccount = { showAccount = true },
-                onStarred = { showStarred = true },
-                onAdmin = { showAdmin = true }
-            )
-        }
-        else -> ChatListScreen(
-            current,
-            onSettings = { showSettings = true },
-            onBluetooth = { showBluetooth = true },
-            onNewGroup = { newGroup = true },
-            onProfile = { profileChat = it },
-            onOpen = { open = it }
-        )
+        newGroup -> { BackHandler { newGroup = false }; NewGroupScreen(current, { newGroup = false }) { newGroup = false; open = it } }
+        showAdmin -> { BackHandler { showAdmin = false }; AdminScreen(current) { showAdmin = false } }
+        showAccount -> { BackHandler { showAccount = false }; AccountScreen(auth, user, current, { me = it }, { showAccount = false }, onSignedOut) { showAdmin = true } }
+        showStarred -> { BackHandler { showStarred = false }; StarredScreen(current, { showStarred = false }) { showStarred = false; showSettings = false; open = it } }
+        showSettings -> { BackHandler { showSettings = false }; SettingsScreen(current, adminUser, { showSettings = false }, { showAccount = true }, { showStarred = true }) { showAdmin = true } }
+        else -> ChatListScreen(current, { showSettings = true }, { showBluetooth = true }, { newGroup = true }, { profileChat = it }) { open = it }
     }
 }
-
-/* ---------- Chat list ---------- */
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -746,9 +487,7 @@ private fun ChatListScreen(
     onProfile: (Convo) -> Unit,
     onOpen: (Convo) -> Unit
 ) {
-    var search by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
-    var busy by remember { mutableStateOf(false) }
     var chats by remember { mutableStateOf(listOf<Convo>()) }
     var previews by remember { mutableStateOf(mapOf<String, String>()) }
     var avatars by remember { mutableStateOf(mapOf<String, String>()) }
@@ -759,6 +498,7 @@ private fun ChatListScreen(
     var prefsTick by remember { mutableStateOf(0) }
     var actionChat by remember { mutableStateOf<String?>(null) }
     var muteChoiceFor by remember { mutableStateOf<String?>(null) }
+    var confirmDeleteChat by remember { mutableStateOf<String?>(null) }
     var showArchived by remember { mutableStateOf(false) }
     var messageHits by remember { mutableStateOf(listOf<MessageHit>()) }
     var foundPerson by remember { mutableStateOf<Person?>(null) }
@@ -767,15 +507,8 @@ private fun ChatListScreen(
     val archived = remember(prefsTick, me.uid) { ChatPrefs.archived(context, me.uid) }
     val query = chatSearch.trim()
     val visibleChats = remember(chats, previews, pinned, archived, showArchived, query) {
-        val base = if (query.isEmpty()) {
-            chats.filter { (it.id in archived) == showArchived }
-        } else {
-            chats.filter { c ->
-                c.title(me.uid).contains(query, ignoreCase = true) ||
-                    c.usernames.values.any { it.contains(query, ignoreCase = true) } ||
-                    previews[c.id].orEmpty().contains(query, ignoreCase = true)
-            }
-        }
+        val base = if (query.isEmpty()) chats.filter { (it.id in archived) == showArchived }
+        else chats.filter { c -> c.title(me.uid).contains(query, ignoreCase = true) || c.usernames.values.any { it.contains(query, ignoreCase = true) } || previews[c.id].orEmpty().contains(query, ignoreCase = true) }
         base.sortedByDescending { it.id in pinned }
     }
 
@@ -783,25 +516,29 @@ private fun ChatListScreen(
         foundPerson = null
         if (query.length < 3) return@LaunchedEffect
         delay(500)
-        foundPerson = try {
-            findPerson(query)?.takeIf { it.uid != me.uid }
-        } catch (e: Exception) {
-            null
-        }
+        foundPerson = runCatching { findPerson(query)?.takeIf { it.uid != me.uid } }.getOrNull()
     }
 
     fun applyMute(chatId: String, millis: Long) {
         ChatPrefs.mute(context, me.uid, chatId, millis)
-        prefsTick++
-        actionChat = null
-        muteChoiceFor = null
+        prefsTick++; actionChat = null; muteChoiceFor = null
+    }
+
+    fun deleteChat(chat: Convo) {
+        chats = chats.filterNot { it.id == chat.id }
+        previews = previews - chat.id
+        actionChat = null; confirmDeleteChat = null
+        LocalStore.clearAll(context, me.uid) // or per-chat if you have LocalStore.clearChat
+        scope.launch {
+            runCatching {
+                if (chat.group) leaveGroup(chat, me.uid).await()
+                else db().collection("chats").document(chat.id).delete().await()
+            }.onFailure { error = "Could not delete chat." }
+        }
     }
 
     LaunchedEffect(query, chats) {
-        if (query.length < 2) {
-            messageHits = emptyList()
-            return@LaunchedEffect
-        }
+        if (query.length < 2) { messageHits = emptyList(); return@LaunchedEffect }
         delay(350)
         messageHits = withContext(Dispatchers.IO) {
             val found = mutableListOf<MessageHit>()
@@ -820,36 +557,17 @@ private fun ChatListScreen(
     }
 
     fun openDirectWith(person: Person) {
-        if (person.uid == me.uid) {
-            error = "That's your own username."
-            return
-        }
+        if (person.uid == me.uid) { error = "That's your own username."; return }
         error = ""
         val members = listOf(me.uid, person.uid).sorted()
-        onOpen(
-            Convo(
-                id = members.joinToString("_"),
-                group = false,
-                groupName = "",
-                admin = "",
-                members = members,
-                names = mapOf(me.uid to me.name, person.uid to person.name),
-                usernames = mapOf(me.uid to me.username, person.uid to person.username)
-            )
-        )
+        onOpen(Convo(members.joinToString("_"), false, "", "", members, mapOf(me.uid to me.name, person.uid to person.name), mapOf(me.uid to me.username, person.uid to person.username)))
     }
 
     DisposableEffect(me.uid) {
-        val listener = db().collection("chats")
-            .whereArrayContains("members", me.uid)
+        val listener = db().collection("chats").whereArrayContains("members", me.uid)
             .addSnapshotListener { snapshot, problem ->
-                if (problem != null) {
-                    error = "Could not load chats. Check your database rules."
-                } else if (snapshot != null) {
-                    chats = snapshot.documents
-                        .sortedByDescending { it.getTimestamp("updatedAt")?.seconds ?: Long.MAX_VALUE }
-                        .map { convoFrom(it) }
-                }
+                if (problem != null) error = "Could not load chats. Check your database rules."
+                else if (snapshot != null) chats = snapshot.documents.sortedByDescending { it.getTimestamp("updatedAt")?.seconds ?: Long.MAX_VALUE }.map { convoFrom(it) }
             }
         onDispose { listener.remove() }
     }
@@ -874,39 +592,17 @@ private fun ChatListScreen(
         if (me.avatarB64.isNotEmpty()) loadedAvatars[me.uid] = me.avatarB64
         for (uid in otherUids) {
             runCatching {
-                val doc = db().collection("users").document(uid).get().await()
-                val av = doc.getString("avatarB64").orEmpty()
+                val av = db().collection("users").document(uid).get().await().getString("avatarB64").orEmpty()
                 if (av.isNotEmpty()) loadedAvatars[uid] = av
             }
         }
         avatars = loadedAvatars
-
-        val computed = withContext(Dispatchers.Default) {
+        previews = withContext(Dispatchers.Default) {
             chats.associate { chat ->
                 val text = decryptPreviewText(me.uid, chat)
-                val fallback = if (chat.group) "Group  •  ${chat.members.size} members"
-                else "@${chat.usernames[chat.other(me.uid)].orEmpty()}"
-                chat.id to (if (text.isNotEmpty()) text else fallback)
+                val fallback = if (chat.group) "Group  •  ${chat.members.size} members" else "No messages yet"
+                chat.id to (text.ifEmpty { fallback })
             }
-        }
-        previews = computed
-    }
-
-    fun find() {
-        error = ""
-        busy = true
-        scope.launch {
-            try {
-                val person = findPerson(search)
-                if (person == null) {
-                    error = "No one has that PIN or username."
-                } else {
-                    openDirectWith(person)
-                }
-            } catch (e: Exception) {
-                error = "Could not search. Check your connection."
-            }
-            busy = false
         }
     }
 
@@ -917,396 +613,162 @@ private fun ChatListScreen(
         val big = if (pc.group) "" else avatars[pc.other(me.uid)].orEmpty()
         val bigBitmap = remember(big) { decodeAvatarBitmap(big) }
         Dialog(onDismissRequest = { previewChat = null }) {
-            Column(
-                Modifier
-                    .width(300.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Card)
-            ) {
+            Column(Modifier.width(300.dp).clip(RoundedCornerShape(16.dp)).background(Card)) {
                 Box(Modifier.fillMaxWidth().aspectRatio(1f).background(Segment)) {
-                    if (bigBitmap != null) {
-                        Image(
-                            bitmap = bigBitmap.asImageBitmap(),
-                            contentDescription = "Photo",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    } else {
-                        Text(
-                            pc.title(me.uid).trim().firstOrNull()?.uppercaseChar()?.toString() ?: "?",
-                            color = Yellow,
-                            fontSize = 96.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.align(Alignment.Center)
-                        )
-                    }
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .background(Black.copy(alpha = 0.5f))
-                            .padding(horizontal = 14.dp, vertical = 10.dp)
-                    ) {
-                        Text(
-                            pc.title(me.uid),
-                            color = Color.White,
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                    if (bigBitmap != null) Image(bigBitmap.asImageBitmap(), "Photo", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                    else Text(pc.title(me.uid).trim().firstOrNull()?.uppercaseChar()?.toString() ?: "?", color = Yellow, fontSize = 96.sp, fontWeight = FontWeight.Bold, modifier = Modifier.align(Alignment.Center))
+                    Box(Modifier.fillMaxWidth().background(Black.copy(alpha = 0.5f)).padding(horizontal = 14.dp, vertical = 10.dp)) {
+                        Text(pc.title(me.uid), color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 12.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly
-                ) {
-                    LinkButton("Message") {
-                        previewChat = null
-                        onOpen(pc)
-                    }
-                    if (!pc.group) {
-                        LinkButton("Profile") {
-                            previewChat = null
-                            onProfile(pc)
-                        }
-                    }
+                Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    LinkButton("Message") { previewChat = null; onOpen(pc) }
+                    if (!pc.group) LinkButton("Profile") { previewChat = null; onProfile(pc) }
                 }
             }
         }
     }
 
     Column(Modifier.fillMaxSize()) {
-    Column(
-        Modifier
-            .weight(1f)
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp)
-    ) {
-        Spacer(Modifier.height(8.dp))
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column {
-                Text(
-                    "Ambra",
-                    color = Color.White,
-                    fontSize = 34.sp,
-                    fontWeight = FontWeight.ExtraBold
-                )
-            }
-            Box {
-                Text(
-                    "\u22EE",
-                    color = Color.White,
-                    fontSize = 28.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier
-                        .tap { menuOpen = true }
-                        .padding(horizontal = 14.dp, vertical = 6.dp)
-                )
-                DropdownMenu(
-                    expanded = menuOpen,
-                    onDismissRequest = { menuOpen = false },
-                    containerColor = Card
-                ) {
-                    DropdownMenuItem(
-                        text = { Text("New group", color = Yellow, fontWeight = FontWeight.SemiBold) },
-                        onClick = { menuOpen = false; onNewGroup() }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Settings", color = Yellow, fontWeight = FontWeight.SemiBold) },
-                        onClick = { menuOpen = false; onSettings() }
-                    )
-                }
-            }
-        }
-        Spacer(Modifier.height(14.dp))
-        Group { Field(chatSearch, { chatSearch = it }, "Search chats, messages, PIN or username") }
-        ErrorText(error)
-        foundPerson?.let { person ->
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(top = 10.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(Card)
-                    .tap { openDirectWith(person) }
-                    .padding(14.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(person.name, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                    Text("@${person.username}", color = Yellow, fontSize = 13.sp)
-                }
-                Text("Start chat", color = Yellow, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-            }
-        }
-
-        if (suggestions.isNotEmpty() && query.isEmpty()) {
-            Spacer(Modifier.height(6.dp))
-            Text("People on Ambra", color = Grey, fontSize = 13.sp)
+        Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 20.dp)) {
             Spacer(Modifier.height(8.dp))
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(suggestions, key = { it.uid }) { person ->
-                    Column(
-                        Modifier
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Card)
-                            .tap { openDirectWith(person) }
-                            .padding(horizontal = 12.dp, vertical = 8.dp)
-                    ) {
-                        Text(person.name, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                        Text("@${person.username}", color = Yellow, fontSize = 12.sp)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("Ambra", color = Color.White, fontSize = 34.sp, fontWeight = FontWeight.ExtraBold)
+                Box {
+                    Text("\u22EE", color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold, modifier = Modifier.tap { menuOpen = true }.padding(horizontal = 14.dp, vertical = 6.dp))
+                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }, containerColor = Card) {
+                        DropdownMenuItem(text = { Text("New group", color = Yellow, fontWeight = FontWeight.SemiBold) }, onClick = { menuOpen = false; onNewGroup() })
+                        DropdownMenuItem(text = { Text("Settings", color = Yellow, fontWeight = FontWeight.SemiBold) }, onClick = { menuOpen = false; onSettings() })
                     }
                 }
             }
-        }
-
-        Spacer(Modifier.height(12.dp))
-
-        val archivedCount = chats.count { it.id in archived }
-        if (query.isEmpty() && (archivedCount > 0 || showArchived)) {
-            LinkButton(if (showArchived) "Back to chats" else "Archived ($archivedCount)", Grey) {
-                showArchived = !showArchived
-                actionChat = null
+            Spacer(Modifier.height(14.dp))
+            Group { Field(chatSearch, { chatSearch = it }, "Search chats, messages, PIN or username") }
+            ErrorText(error)
+            foundPerson?.let { person ->
+                Row(Modifier.fillMaxWidth().padding(top = 10.dp).clip(RoundedCornerShape(14.dp)).background(Card).tap { openDirectWith(person) }.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) { Text(person.name, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold); Text("@${person.username}", color = Yellow, fontSize = 13.sp) }
+                    Text("Start chat", color = Yellow, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                }
             }
-        }
-
-        if (visibleChats.isEmpty() && messageHits.isEmpty()) {
-            Text(
-                if (query.isNotEmpty()) "Nothing found." else if (showArchived) "No archived chats." else "No chats yet.",
-                color = Grey,
-                fontSize = 17.sp,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth().padding(top = 40.dp)
-            )
-        } else {
-            LazyColumn(Modifier.weight(1f)) {
-                items(visibleChats, key = { it.id }) { chat ->
-                    val lastRead = chat.lastReadMillis[me.uid] ?: 0L
-                    val unread = chat.updatedAtMillis > lastRead &&
-                        chat.lastSender.isNotEmpty() &&
-                        chat.lastSender != me.uid
-                    val previewText = previews[chat.id]
-                        ?: if (chat.group) "Group  •  ${chat.members.size} members"
-                        else "@${chat.usernames[chat.other(me.uid)].orEmpty()}"
-                    val timeText = formatPreviewTime(chat.updatedAtMillis)
-                    val peerId = if (chat.group) chat.groupName else chat.other(me.uid)
-                    val peerAvatar = if (chat.group) "" else avatars[peerId].orEmpty()
-
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .combinedClickable(
-                                onClick = {
-                                    if (actionChat == chat.id) actionChat = null else onOpen(chat)
-                                },
-                                onLongClick = {
-                                    actionChat = chat.id
-                                    muteChoiceFor = null
-                                }
-                            )
-                            .padding(vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(Modifier.tap { previewChat = chat }) {
-                            AvatarBadge(
-                                label = chat.title(me.uid),
-                                avatarB64 = peerAvatar,
-                                sizeDp = 42
-                            )
-                        }
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Row(
-                                Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    chat.title(me.uid),
-                                    color = Color.White,
-                                    fontSize = 17.sp,
-                                    fontWeight = if (unread) FontWeight.Bold else FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                if (chat.id in pinned) {
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("📌", fontSize = 12.sp)
-                                }
-                                if (ChatPrefs.isMuted(context, me.uid, chat.id)) {
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("🔕", fontSize = 12.sp)
-                                }
-                                if (timeText.isNotEmpty()) {
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(
-                                        timeText,
-                                        color = if (unread) Yellow else Grey,
-                                        fontSize = 13.sp
-                                    )
-                                }
-                            }
-                            Spacer(Modifier.height(3.dp))
-                            Text(
-                                previewText,
-                                color = if (unread) Color.White else Grey,
-                                fontSize = 15.sp,
-                                fontWeight = if (unread) FontWeight.Medium else FontWeight.Normal,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        if (unread) {
-                            Spacer(Modifier.width(10.dp))
-                            Box(
-                                Modifier
-                                    .size(9.dp)
-                                    .clip(CircleShape)
-                                    .background(Yellow)
-                            )
+            if (suggestions.isNotEmpty() && query.isEmpty()) {
+                Spacer(Modifier.height(6.dp)); Text("People on Ambra", color = Grey, fontSize = 13.sp); Spacer(Modifier.height(8.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(suggestions, key = { it.uid }) { person ->
+                        Column(Modifier.clip(RoundedCornerShape(12.dp)).background(Card).tap { openDirectWith(person) }.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                            Text(person.name, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            Text("@${person.username}", color = Yellow, fontSize = 12.sp)
                         }
                     }
-                    if (actionChat == chat.id) {
-                        val isPinned = chat.id in pinned
-                        val isArchived = chat.id in archived
-                        val isMuted = ChatPrefs.isMuted(context, me.uid, chat.id)
-                        Column(
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 10.dp)
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            val archivedCount = chats.count { it.id in archived }
+            if (query.isEmpty() && (archivedCount > 0 || showArchived)) {
+                LinkButton(if (showArchived) "Back to chats" else "Archived ($archivedCount)", Grey) { showArchived = !showArchived; actionChat = null }
+            }
+            if (visibleChats.isEmpty() && messageHits.isEmpty()) {
+                Text(if (query.isNotEmpty()) "Nothing found." else if (showArchived) "No archived chats." else "No chats yet.", color = Grey, fontSize = 17.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 40.dp))
+            } else {
+                LazyColumn(Modifier.weight(1f)) {
+                    items(visibleChats, key = { it.id }) { chat ->
+                        val lastRead = chat.lastReadMillis[me.uid] ?: 0L
+                        val unread = chat.updatedAtMillis > lastRead && chat.lastSender.isNotEmpty() && chat.lastSender != me.uid
+                        val previewText = previews[chat.id] ?: if (chat.group) "Group  •  ${chat.members.size} members" else "No messages yet"
+                        val timeText = formatPreviewTime(chat.updatedAtMillis)
+                        val peerId = if (chat.group) chat.groupName else chat.other(me.uid)
+                        val peerAvatar = if (chat.group) "" else avatars[peerId].orEmpty()
+
+                        Row(
+                            Modifier.fillMaxWidth().combinedClickable(
+                                onClick = { if (actionChat == chat.id) actionChat = null else onOpen(chat) },
+                                onLongClick = { actionChat = chat.id; muteChoiceFor = null; confirmDeleteChat = null }
+                            ).padding(vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-                                LinkButton(if (isPinned) "Unpin" else "Pin", Yellow) {
-                                    ChatPrefs.setPinned(context, me.uid, chat.id, !isPinned)
-                                    prefsTick++
-                                    actionChat = null
+                            Box(Modifier.tap { previewChat = chat }) { AvatarBadge(chat.title(me.uid), peerAvatar, 42) }
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Text(chat.title(me.uid), color = Color.White, fontSize = 17.sp, fontWeight = if (unread) FontWeight.Bold else FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                    if (chat.id in pinned) { Spacer(Modifier.width(6.dp)); Text("📌", fontSize = 12.sp) }
+                                    if (ChatPrefs.isMuted(context, me.uid, chat.id)) { Spacer(Modifier.width(6.dp)); Text("🔕", fontSize = 12.sp) }
+                                    if (timeText.isNotEmpty()) { Spacer(Modifier.width(8.dp)); Text(timeText, color = if (unread) Yellow else Grey, fontSize = 13.sp) }
                                 }
-                                LinkButton(if (isMuted) "Unmute" else "Mute", Yellow) {
-                                    if (isMuted) {
-                                        ChatPrefs.unmute(context, me.uid, chat.id)
-                                        prefsTick++
-                                        actionChat = null
-                                    } else {
-                                        muteChoiceFor = chat.id
+                                Spacer(Modifier.height(3.dp))
+                                Text(previewText, color = if (unread) Color.White else Grey, fontSize = 15.sp, fontWeight = if (unread) FontWeight.Medium else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            if (unread) { Spacer(Modifier.width(10.dp)); Box(Modifier.size(9.dp).clip(CircleShape).background(Yellow)) }
+                        }
+
+                        if (actionChat == chat.id) {
+                            val isPinned = chat.id in pinned
+                            val isArchived = chat.id in archived
+                            val isMuted = ChatPrefs.isMuted(context, me.uid, chat.id)
+                            Column(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+                                    LinkButton(if (isPinned) "Unpin" else "Pin", Yellow) { ChatPrefs.setPinned(context, me.uid, chat.id, !isPinned); prefsTick++; actionChat = null }
+                                    LinkButton(if (isMuted) "Unmute" else "Mute", Yellow) { if (isMuted) { ChatPrefs.unmute(context, me.uid, chat.id); prefsTick++; actionChat = null } else muteChoiceFor = chat.id }
+                                    LinkButton(if (isArchived) "Unarchive" else "Archive", Yellow) { ChatPrefs.setArchived(context, me.uid, chat.id, !isArchived); prefsTick++; actionChat = null }
+                                    LinkButton("Delete", Red) { confirmDeleteChat = chat.id }
+                                    LinkButton("Close", Grey) { actionChat = null; muteChoiceFor = null; confirmDeleteChat = null }
+                                }
+                                if (confirmDeleteChat == chat.id) {
+                                    Spacer(Modifier.height(6.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Text(if (chat.group) "Leave & remove group?" else "Delete this chat?", color = Color.White, fontSize = 13.sp)
+                                        LinkButton("Confirm", Red) { deleteChat(chat) }
+                                        LinkButton("Cancel", Grey) { confirmDeleteChat = null }
                                     }
                                 }
-                                LinkButton(if (isArchived) "Unarchive" else "Archive", Yellow) {
-                                    ChatPrefs.setArchived(context, me.uid, chat.id, !isArchived)
-                                    prefsTick++
-                                    actionChat = null
-                                }
-                                LinkButton("Close", Grey) {
-                                    actionChat = null
-                                    muteChoiceFor = null
-                                }
-                            }
-                            if (muteChoiceFor == chat.id) {
-                                Spacer(Modifier.height(6.dp))
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(18.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text("Mute for:", color = Grey, fontSize = 13.sp)
-                                    LinkButton("8 hours", Yellow) { applyMute(chat.id, 8 * 3_600_000L) }
-                                    LinkButton("1 week", Yellow) { applyMute(chat.id, 7 * 86_400_000L) }
-                                    LinkButton("Always", Yellow) { applyMute(chat.id, Long.MAX_VALUE) }
+                                if (muteChoiceFor == chat.id) {
+                                    Spacer(Modifier.height(6.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(18.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Text("Mute for:", color = Grey, fontSize = 13.sp)
+                                        LinkButton("8 hours", Yellow) { applyMute(chat.id, 8 * 3_600_000L) }
+                                        LinkButton("1 week", Yellow) { applyMute(chat.id, 7 * 86_400_000L) }
+                                        LinkButton("Always", Yellow) { applyMute(chat.id, Long.MAX_VALUE) }
+                                    }
                                 }
                             }
-                        }
-                    }
-                    Line()
-                }
-                if (messageHits.isNotEmpty()) {
-                    item {
-                        Text(
-                            "Messages on this phone",
-                            color = Grey,
-                            fontSize = 13.sp,
-                            modifier = Modifier.padding(top = 14.dp, bottom = 6.dp)
-                        )
-                    }
-                    items(messageHits) { hit ->
-                        Column(
-                            Modifier
-                                .fillMaxWidth()
-                                .tap { onOpen(hit.chat) }
-                                .padding(vertical = 8.dp)
-                        ) {
-                            Text(hit.chat.title(me.uid), color = Yellow, fontSize = 13.sp)
-                            Text(hit.snippet, color = Color.White, fontSize = 15.sp)
                         }
                         Line()
                     }
+                    if (messageHits.isNotEmpty()) {
+                        item { Text("Messages on this phone", color = Grey, fontSize = 13.sp, modifier = Modifier.padding(top = 14.dp, bottom = 6.dp)) }
+                        items(messageHits) { hit ->
+                            Column(Modifier.fillMaxWidth().tap { onOpen(hit.chat) }.padding(vertical = 8.dp)) {
+                                Text(hit.chat.title(me.uid), color = Yellow, fontSize = 13.sp)
+                                Text(hit.snippet, color = Color.White, fontSize = 15.sp)
+                            }
+                            Line()
+                        }
+                    }
                 }
             }
         }
-    }
-    Line()
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .background(Black)
-            .padding(top = 8.dp, bottom = 6.dp)
-    ) {
-        BottomTab("\uD83D\uDCAC", "Chats", selected = true, modifier = Modifier.weight(1f)) { }
-        BottomTab("\u25CE", "Updates", selected = false, modifier = Modifier.weight(1f)) {
-            Toast.makeText(context, "Updates are coming soon.", Toast.LENGTH_SHORT).show()
+        Line()
+        Row(Modifier.fillMaxWidth().background(Black).padding(top = 8.dp, bottom = 6.dp)) {
+            BottomTab("\uD83D\uDCAC", "Chats", true, Modifier.weight(1f)) {}
+            BottomTab("\u25CE", "Updates", false, Modifier.weight(1f)) { Toast.makeText(context, "Updates are coming soon.", Toast.LENGTH_SHORT).show() }
+            BottomTab("\uD83D\uDCE1", "Bluetooth", false, Modifier.weight(1f)) { onBluetooth() }
+            BottomTab("\uD83D\uDCDE", "Calls", false, Modifier.weight(1f)) { Toast.makeText(context, "Calls are coming soon.", Toast.LENGTH_SHORT).show() }
         }
-        BottomTab("\uD83D\uDCE1", "Bluetooth", selected = false, modifier = Modifier.weight(1f)) { onBluetooth() }
-        BottomTab("\uD83D\uDCDE", "Calls", selected = false, modifier = Modifier.weight(1f)) {
-            Toast.makeText(context, "Calls are coming soon.", Toast.LENGTH_SHORT).show()
-        }
-    }
     }
 }
 
 @Composable
-private fun BottomTab(
-    icon: String,
-    label: String,
-    selected: Boolean,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit
-) {
-    Column(
-        modifier
-            .tap(onClick)
-            .padding(vertical = 2.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Box(
-            Modifier
-                .clip(RoundedCornerShape(16.dp))
-                .background(if (selected) Yellow.copy(alpha = 0.25f) else Color.Transparent)
-                .padding(horizontal = 20.dp, vertical = 4.dp)
-        ) {
+private fun BottomTab(icon: String, label: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Column(modifier.tap(onClick).padding(vertical = 2.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(Modifier.clip(RoundedCornerShape(16.dp)).background(if (selected) Yellow.copy(alpha = 0.25f) else Color.Transparent).padding(horizontal = 20.dp, vertical = 4.dp)) {
             Text(icon, fontSize = 20.sp, color = if (selected) Yellow else Grey)
         }
-        Text(
-            label,
-            fontSize = 12.sp,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            color = if (selected) Color.White else Grey
-        )
+        Text(label, fontSize = 12.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium, color = if (selected) Color.White else Grey)
     }
 }
 
-/* ---------- Someone else's profile ---------- */
-
 @Composable
-private fun ContactProfileScreen(
-    chat: Convo,
-    myUid: String,
-    onBack: () -> Unit,
-    onMessage: () -> Unit
-) {
+private fun ContactProfileScreen(chat: Convo, myUid: String, onBack: () -> Unit, onMessage: () -> Unit) {
     val peerUid = chat.other(myUid)
     var name by remember { mutableStateOf(chat.title(myUid)) }
     var username by remember { mutableStateOf(chat.usernames[peerUid].orEmpty()) }
@@ -1314,7 +776,6 @@ private fun ContactProfileScreen(
     var statusNote by remember { mutableStateOf("") }
     var avatar by remember { mutableStateOf("") }
     var loaded by remember { mutableStateOf(false) }
-
     LaunchedEffect(peerUid) {
         runCatching {
             val doc = db().collection("users").document(peerUid).get().await()
@@ -1326,43 +787,17 @@ private fun ContactProfileScreen(
         }
         loaded = true
     }
-
-    Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Spacer(Modifier.height(12.dp))
-        Row(Modifier.fillMaxWidth()) { LinkButton("Back", onClick = onBack) }
-        Spacer(Modifier.height(16.dp))
-        AvatarBadge(label = name, avatarB64 = avatar, sizeDp = 140)
-        Spacer(Modifier.height(16.dp))
-        Text(name, color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-        if (username.isNotEmpty()) {
-            Text("@$username", color = Yellow, fontSize = 16.sp)
-        }
-        if (statusNote.isNotEmpty()) {
-            Spacer(Modifier.height(6.dp))
-            Text(statusNote, color = Grey, fontSize = 14.sp)
-        }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Spacer(Modifier.height(12.dp)); Row(Modifier.fillMaxWidth()) { LinkButton("Back", onClick = onBack) }
+        Spacer(Modifier.height(16.dp)); AvatarBadge(name, avatar, 140)
+        Spacer(Modifier.height(16.dp)); Text(name, color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+        if (username.isNotEmpty()) Text("@$username", color = Yellow, fontSize = 16.sp)
+        if (statusNote.isNotEmpty()) { Spacer(Modifier.height(6.dp)); Text(statusNote, color = Grey, fontSize = 14.sp) }
         Spacer(Modifier.height(18.dp))
-        Group {
-            Text("About", color = Grey, fontSize = 13.sp)
-            Spacer(Modifier.height(4.dp))
-            Text(
-                if (bio.isNotEmpty()) bio else if (loaded) "No bio yet." else "Loading...",
-                color = Color.White,
-                fontSize = 16.sp
-            )
-        }
-        Spacer(Modifier.height(18.dp))
-        LinkButton("Send message", onClick = onMessage)
+        Group { Text("About", color = Grey, fontSize = 13.sp); Spacer(Modifier.height(4.dp)); Text(if (bio.isNotEmpty()) bio else if (loaded) "No bio yet." else "Loading...", color = Color.White, fontSize = 16.sp) }
+        Spacer(Modifier.height(18.dp)); LinkButton("Send message", onClick = onMessage)
     }
 }
-
-/* ---------- New group ---------- */
 
 @Composable
 private fun NewGroupScreen(me: Me, onBack: () -> Unit, onCreated: (Convo) -> Unit) {
@@ -1372,116 +807,54 @@ private fun NewGroupScreen(me: Me, onBack: () -> Unit, onCreated: (Convo) -> Uni
     var error by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-
-    fun add() {
-        error = ""
-        busy = true
-        scope.launch {
-            try {
-                val person = findPerson(username)
-                if (person == null) {
-                    error = "No one has that PIN or username."
-                } else if (person.uid == me.uid || people.any { it.uid == person.uid }) {
-                    error = "Already in the group."
-                } else if (people.size + 1 >= MAX_GROUP) {
-                    error = "A group can have up to $MAX_GROUP people."
-                } else {
-                    people = people + person
-                    username = ""
-                }
-            } catch (e: Exception) {
-                error = "Could not search. Check your connection."
-            }
-            busy = false
-        }
-    }
-
-    fun create() {
-        if (groupName.isBlank()) {
-            error = "Name your group."
-            return
-        }
-        if (people.isEmpty()) {
-            error = "Add at least one person."
-            return
-        }
-        error = ""
-        busy = true
-        scope.launch {
-            try {
-                val document = db().collection("chats").document()
-                val chat = Convo(
-                    id = document.id,
-                    group = true,
-                    groupName = groupName.trim(),
-                    admin = me.uid,
-                    members = listOf(me.uid) + people.map { it.uid },
-                    names = mapOf(me.uid to me.name) + people.associate { it.uid to it.name },
-                    usernames = mapOf(me.uid to me.username) + people.associate { it.uid to it.username }
-                )
-                val data = mapOf(
-                    "isGroup" to true,
-                    "groupName" to chat.groupName,
-                    "admin" to chat.admin,
-                    "members" to chat.members,
-                    "names" to chat.names,
-                    "usernames" to chat.usernames,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-                withTimeout(20_000) { document.set(data).await() }
-                onCreated(chat)
-            } catch (e: Exception) {
-                error = "Could not create the group. ${e.localizedMessage}"
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
+        Spacer(Modifier.height(12.dp)); LinkButton("Back", onClick = onBack); Title("New Group")
+        Spacer(Modifier.height(16.dp)); Group { Field(groupName, { if (it.length <= 40) groupName = it }, "Group name") }
+        Spacer(Modifier.height(16.dp)); Group { Field(username, { username = it }, "Friend's PIN or username") }
+        LinkButton("Add person") {
+            if (busy) return@LinkButton
+            error = ""; busy = true
+            scope.launch {
+                try {
+                    val person = findPerson(username)
+                    when {
+                        person == null -> error = "No one has that PIN or username."
+                        person.uid == me.uid || people.any { it.uid == person.uid } -> error = "Already in the group."
+                        people.size + 1 >= MAX_GROUP -> error = "A group can have up to $MAX_GROUP people."
+                        else -> { people = people + person; username = "" }
+                    }
+                } catch (_: Exception) { error = "Could not search. Check your connection." }
                 busy = false
             }
         }
-    }
-
-    Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp)
-    ) {
-        Spacer(Modifier.height(12.dp))
-        LinkButton("Back", onClick = onBack)
-        Title("New Group")
-        Spacer(Modifier.height(16.dp))
-        Group { Field(groupName, { if (it.length <= 40) groupName = it }, "Group name") }
-        Spacer(Modifier.height(16.dp))
-        Group { Field(username, { username = it }, "Friend's PIN or username") }
-        LinkButton("Add person") { if (!busy) add() }
         people.forEach { person ->
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text("${person.name}  @${person.username}", color = Color.White, fontSize = 16.sp)
                 LinkButton("Remove", Red) { people = people - person }
             }
         }
-        ErrorText(error)
-        Spacer(Modifier.height(20.dp))
-        PrimaryButton(if (busy) "Please wait..." else "Create group", !busy) { create() }
+        ErrorText(error); Spacer(Modifier.height(20.dp))
+        PrimaryButton(if (busy) "Please wait..." else "Create group", !busy) {
+            if (groupName.isBlank()) { error = "Name your group."; return@PrimaryButton }
+            if (people.isEmpty()) { error = "Add at least one person."; return@PrimaryButton }
+            error = ""; busy = true
+            scope.launch {
+                try {
+                    val doc = db().collection("chats").document()
+                    val chat = Convo(doc.id, true, groupName.trim(), me.uid, listOf(me.uid) + people.map { it.uid }, mapOf(me.uid to me.name) + people.associate { it.uid to it.name }, mapOf(me.uid to me.username) + people.associate { it.uid to it.username })
+                    withTimeout(20_000) { doc.set(mapOf("isGroup" to true, "groupName" to chat.groupName, "admin" to chat.admin, "members" to chat.members, "names" to chat.names, "usernames" to chat.usernames, "updatedAt" to FieldValue.serverTimestamp())).await() }
+                    onCreated(chat)
+                } catch (e: Exception) { error = "Could not create the group. ${e.localizedMessage}"; busy = false }
+            }
+        }
         Spacer(Modifier.height(24.dp))
     }
 }
 
-/* ---------- Account & Profile ---------- */
-
 private val STATUS_PRESETS = listOf("Available", "Busy", "Offline / Low data", "In transit")
 
 @Composable
-private fun AccountScreen(
-    auth: FirebaseAuth,
-    user: FirebaseUser,
-    me: Me,
-    onProfileUpdated: (Me) -> Unit,
-    onBack: () -> Unit,
-    onSignedOut: () -> Unit,
-    onAdmin: () -> Unit
-) {
+private fun AccountScreen(auth: FirebaseAuth, user: FirebaseUser, me: Me, onProfileUpdated: (Me) -> Unit, onBack: () -> Unit, onSignedOut: () -> Unit, onAdmin: () -> Unit) {
     val context = LocalContext.current
     var admin by remember { mutableStateOf(false) }
     LaunchedEffect(me.uid) { admin = isAdmin(me.uid) }
@@ -1512,522 +885,205 @@ private fun AccountScreen(
         if (uri == null) return@rememberLauncherForActivityResult
         nameNote = ""
         scope.launch {
-            val raw = withContext(Dispatchers.IO) {
-                context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-            }
+            val raw = withContext(Dispatchers.IO) { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }
             val encoded = withContext(Dispatchers.Default) { raw?.let { encodeAvatarBitmap(it) } }
-            if (encoded == null) {
-                nameNote = "Image too large or unreadable."
-            } else {
+            if (encoded == null) nameNote = "Image too large or unreadable."
+            else {
                 avatarB64 = encoded
                 runCatching {
-                    db().collection("users").document(me.uid)
-                        .set(mapOf("avatarB64" to encoded), SetOptions.merge()).await()
-                    onProfileUpdated(me.copy(avatarB64 = encoded))
-                    nameNote = "Avatar updated."
-                }.onFailure {
-                    nameNote = "Could not save avatar."
-                }
+                    db().collection("users").document(me.uid).set(mapOf("avatarB64" to encoded), SetOptions.merge()).await()
+                    onProfileUpdated(me.copy(avatarB64 = encoded)); nameNote = "Avatar updated."
+                }.onFailure { nameNote = "Could not save avatar." }
             }
         }
     }
 
     DisposableEffect(me.uid) {
-        val sub = db().collection("users").document(me.uid).collection("blocked")
-            .addSnapshotListener { snap, _ ->
-                blockedIds = snap?.documents?.map { it.id }.orEmpty()
-            }
+        val sub = db().collection("users").document(me.uid).collection("blocked").addSnapshotListener { snap, _ -> blockedIds = snap?.documents?.map { it.id }.orEmpty() }
         onDispose { sub.remove() }
     }
 
     LaunchedEffect(blockedIds) {
-        if (blockedIds.isEmpty()) {
-            blockedPeople = emptyMap()
-            return@LaunchedEffect
-        }
+        if (blockedIds.isEmpty()) { blockedPeople = emptyMap(); return@LaunchedEffect }
         val loaded = mutableMapOf<String, Person>()
-        for (uid in blockedIds) {
-            runCatching {
-                val doc = db().collection("users").document(uid).get().await()
-                val uname = doc.getString("username").orEmpty()
-                val disp = doc.getString("name").orEmpty().ifBlank { uname.ifBlank { uid } }
-                loaded[uid] = Person(uid, uname, disp)
-            }
+        for (uid in blockedIds) runCatching {
+            val doc = db().collection("users").document(uid).get().await()
+            val uname = doc.getString("username").orEmpty()
+            loaded[uid] = Person(uid, uname, doc.getString("name").orEmpty().ifBlank { uname.ifBlank { uid } })
         }
         blockedPeople = loaded
     }
 
-    fun saveProfileDetails() {
-        val cleanName = draftName.trim()
-        val cleanBio = draftBio.trim()
-        val cleanStatus = draftStatus.trim().ifBlank { "Available" }
-        if (cleanName.isEmpty()) {
-            nameNote = "Enter your name."
-            return
-        }
-        savingName = true
-        nameNote = ""
-        scope.launch {
-            try {
-                val nameChanged = cleanName != me.name
-                var changes = listOf<Long>()
-                if (nameChanged) {
-                    val snap = withTimeout(20_000) {
-                        db().collection("users").document(me.uid).get().await()
-                    }
-                    val recent = recentChanges(snap, "nameChanges")
-                    if (recent.size >= NAME_CHANGES_PER_MONTH) {
-                        nameNote = "You can change your name $NAME_CHANGES_PER_MONTH times a month. You can change it again on ${nextChangeText(recent)}."
-                        savingName = false
-                        return@launch
-                    }
-                    changes = recent + System.currentTimeMillis()
-                }
-                val req = UserProfileChangeRequest.Builder().setDisplayName(cleanName).build()
-                user.updateProfile(req).await()
-                withTimeout(20_000) {
-                    val fields = mutableMapOf<String, Any>(
-                        "name" to cleanName,
-                        "bio" to cleanBio,
-                        "statusNote" to cleanStatus,
-                        "avatarB64" to avatarB64
-                    )
-                    if (nameChanged) fields["nameChanges"] = changes
-                    db().collection("users").document(me.uid)
-                        .set(fields, SetOptions.merge()).await()
-                    db().collection("usernames").document(me.username)
-                        .set(mapOf("name" to cleanName), SetOptions.merge()).await()
-                    if (me.pin.isNotEmpty()) {
-                        db().collection("pins").document(me.pin)
-                            .set(mapOf("name" to cleanName), SetOptions.merge()).await()
-                    }
-                }
-                if (nameChanged) runCatching { syncChatIdentity(me.uid, cleanName, null) }
-                val updated = me.copy(
-                    name = cleanName,
-                    bio = cleanBio,
-                    statusNote = cleanStatus,
-                    avatarB64 = avatarB64
-                )
-                onProfileUpdated(updated)
-                editingName = false
-                nameNote = "Profile saved."
-            } catch (e: Exception) {
-                nameNote = "Could not update profile. ${e.localizedMessage}"
-            }
-            savingName = false
-        }
-    }
-
-    fun removeAvatar() {
-        avatarB64 = ""
-        scope.launch {
-            runCatching {
-                db().collection("users").document(me.uid)
-                    .set(mapOf("avatarB64" to ""), SetOptions.merge()).await()
-                onProfileUpdated(me.copy(avatarB64 = ""))
-                nameNote = "Avatar removed."
-            }
-        }
-    }
-
-    fun unblock(targetUid: String) {
-        scope.launch {
-            runCatching {
-                db().collection("users").document(me.uid)
-                    .collection("blocked").document(targetUid).delete().await()
-            }
-        }
-    }
-
-    fun delete() {
-        if (secret.isEmpty()) {
-            error = "Enter your $label."
-            return
-        }
-        busy = true
-        scope.launch {
-            try {
-                val credential = EmailAuthProvider.getCredential(user.email.orEmpty(), secret)
-                user.reauthenticate(credential).await()
-                withTimeout(30_000) {
-                    val mine = db().collection("chats").whereArrayContains("members", me.uid).get().await()
-                    mine.documents.map { convoFrom(it) }.filter { it.group }.forEach {
-                        leaveGroup(it, me.uid).await()
-                    }
-                    if (me.pin.isNotEmpty()) {
-                        db().collection("pins").document(me.pin).delete().await()
-                    }
-                    db().collection("usernames").document(me.username).delete().await()
-                    db().collection("users").document(me.uid).delete().await()
-                }
-                user.delete().await()
-                Crypto.deleteKey(me.uid)
-                onSignedOut()
-            } catch (e: Exception) {
-                error = friendly(e)
-                busy = false
-            }
-        }
-    }
-
-    Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp)
-    ) {
-        Spacer(Modifier.height(12.dp))
-        LinkButton("Back", onClick = onBack)
-        Title("Account & Profile")
-        Spacer(Modifier.height(10.dp))
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
+        Spacer(Modifier.height(12.dp)); LinkButton("Back", onClick = onBack); Title("Account & Profile"); Spacer(Modifier.height(10.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            AvatarBadge(label = me.name, avatarB64 = avatarB64, sizeDp = 56)
-            Spacer(Modifier.width(14.dp))
+            AvatarBadge(me.name, avatarB64, 56); Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
                 Text(me.name, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-                Text("@${me.username}  •  ${draftStatus}", color = Yellow, fontSize = 13.sp)
+                Text("@${me.username}  •  $draftStatus", color = Yellow, fontSize = 13.sp)
                 Text(shownId(user), color = Grey, fontSize = 12.sp)
-                if (me.pin.isNotEmpty()) {
-                    Text("Your PIN: ${formatPin(me.pin)}", color = Color.White, fontSize = 13.sp)
-                }
+                if (me.pin.isNotEmpty()) Text("Your PIN: ${formatPin(me.pin)}", color = Color.White, fontSize = 13.sp)
             }
         }
-        if (me.pin.isNotEmpty()) {
-            LinkButton("Share my PIN", Yellow) {
-                val send = Intent(Intent.ACTION_SEND).apply {
-                    type = "text/plain"
-                    putExtra(Intent.EXTRA_TEXT, "Add me on Ambra. My PIN is ${formatPin(me.pin)}")
-                }
-                AppLock.expectReturn()
-                context.startActivity(
-                    Intent.createChooser(send, "Share your PIN").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                )
-            }
+        if (me.pin.isNotEmpty()) LinkButton("Share my PIN", Yellow) {
+            val send = Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, "Add me on Ambra. My PIN is ${formatPin(me.pin)}") }
+            AppLock.expectReturn(); context.startActivity(Intent.createChooser(send, "Share your PIN").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            LinkButton("Change photo") {
-                AppLock.expectReturn()
-                pickAvatar.launch("image/*")
-            }
-            if (avatarB64.isNotEmpty()) {
-                Spacer(Modifier.width(20.dp))
-                LinkButton("Remove photo", Red) { removeAvatar() }
-            }
+            LinkButton("Change photo") { AppLock.expectReturn(); pickAvatar.launch("image/*") }
+            if (avatarB64.isNotEmpty()) { Spacer(Modifier.width(20.dp)); LinkButton("Remove photo", Red) { avatarB64 = ""; scope.launch { runCatching { db().collection("users").document(me.uid).set(mapOf("avatarB64" to ""), SetOptions.merge()).await(); onProfileUpdated(me.copy(avatarB64 = "")); nameNote = "Avatar removed." } } } }
         }
-        if (draftBio.isNotEmpty() && !editingName) {
-            Spacer(Modifier.height(4.dp))
-            Text(draftBio, color = Grey, fontSize = 14.sp)
-        }
-
-        Spacer(Modifier.height(10.dp))
-        Text("Status", color = Grey, fontSize = 14.sp)
-        Spacer(Modifier.height(6.dp))
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
+        if (draftBio.isNotEmpty() && !editingName) { Spacer(Modifier.height(4.dp)); Text(draftBio, color = Grey, fontSize = 14.sp) }
+        Spacer(Modifier.height(10.dp)); Text("Status", color = Grey, fontSize = 14.sp); Spacer(Modifier.height(6.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             STATUS_PRESETS.forEach { preset ->
                 val active = preset == draftStatus
-                Box(
-                    Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (active) Yellow else Card)
-                        .tap {
-                            draftStatus = preset
-                            scope.launch {
-                                runCatching {
-                                    db().collection("users").document(me.uid)
-                                        .set(mapOf("statusNote" to preset), SetOptions.merge()).await()
-                                    onProfileUpdated(me.copy(statusNote = preset))
-                                }
-                            }
-                        }
-                        .padding(vertical = 8.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        preset.substringBefore(" "),
-                        color = if (active) Black else Color.White,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1
-                    )
+                Box(Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).background(if (active) Yellow else Card).tap {
+                    draftStatus = preset
+                    scope.launch { runCatching { db().collection("users").document(me.uid).set(mapOf("statusNote" to preset), SetOptions.merge()).await(); onProfileUpdated(me.copy(statusNote = preset)) } }
+                }.padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+                    Text(preset.substringBefore(" "), color = if (active) Black else Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                 }
             }
         }
-
         Spacer(Modifier.height(6.dp))
-        LinkButton(if (editingUsername) "Cancel username change" else "Change username", if (editingUsername) Grey else Yellow) {
-            editingUsername = !editingUsername
-            draftUsername = me.username
-            nameNote = ""
-        }
+        LinkButton(if (editingUsername) "Cancel username change" else "Change username", if (editingUsername) Grey else Yellow) { editingUsername = !editingUsername; draftUsername = me.username; nameNote = "" }
         if (editingUsername) {
             Group { Field(draftUsername, { draftUsername = it.lowercase().removePrefix("@") }, "New username") }
-            Text(
-                "3 to 20 letters, numbers or underscores. You can change it $USERNAME_CHANGES_PER_MONTH times a month.",
-                color = Grey,
-                fontSize = 12.sp,
-                modifier = Modifier.padding(top = 4.dp)
-            )
             LinkButton(if (savingUsername) "Saving..." else "Save username", Yellow) {
                 val wanted = draftUsername.trim().removePrefix("@").lowercase()
                 if (savingUsername) return@LinkButton
-                if (wanted == me.username) {
-                    nameNote = "That is already your username."
-                } else if (!wanted.matches(usernameRule)) {
-                    nameNote = "Use 3 to 20 letters, numbers or underscores."
-                } else {
-                    savingUsername = true
-                    nameNote = ""
+                if (wanted == me.username) nameNote = "That is already your username."
+                else if (!wanted.matches(usernameRule)) nameNote = "Use 3 to 20 letters, numbers or underscores."
+                else {
+                    savingUsername = true; nameNote = ""
                     scope.launch {
-                        try {
-                            val updated = changeUsername(user, me, wanted)
-                            onProfileUpdated(updated)
-                            editingUsername = false
-                            nameNote = "Username changed to @$wanted."
-                        } catch (e: Exception) {
-                            nameNote = e.message ?: "Could not change username."
-                        }
+                        try { val updated = changeUsername(user, me, wanted); onProfileUpdated(updated); editingUsername = false; nameNote = "Username changed to @$wanted." }
+                        catch (e: Exception) { nameNote = e.message ?: "Could not change username." }
                         savingUsername = false
                     }
                 }
             }
         }
-
         if (editingName) {
             Spacer(Modifier.height(12.dp))
             Group { Field(draftName, { if (it.length <= 40) draftName = it }, "Your name") }
-            Spacer(Modifier.height(8.dp))
-            Group { Field(draftBio, { if (it.length <= 120) draftBio = it }, "Bio / about") }
-            Spacer(Modifier.height(8.dp))
-            Group { Field(draftStatus, { if (it.length <= 30) draftStatus = it }, "Status") }
+            Spacer(Modifier.height(8.dp)); Group { Field(draftBio, { if (it.length <= 120) draftBio = it }, "Bio / about") }
+            Spacer(Modifier.height(8.dp)); Group { Field(draftStatus, { if (it.length <= 30) draftStatus = it }, "Status") }
             Row {
                 LinkButton(if (savingName) "Saving..." else "Save profile", Yellow) {
-                    if (!savingName) saveProfileDetails()
+                    if (savingName) return@LinkButton
+                    val cleanName = draftName.trim(); val cleanBio = draftBio.trim(); val cleanStatus = draftStatus.trim().ifBlank { "Available" }
+                    if (cleanName.isEmpty()) { nameNote = "Enter your name."; return@LinkButton }
+                    savingName = true; nameNote = ""
+                    scope.launch {
+                        try {
+                            val nameChanged = cleanName != me.name
+                            var changes = listOf<Long>()
+                            if (nameChanged) {
+                                val recent = recentChanges(withTimeout(20_000) { db().collection("users").document(me.uid).get().await() }, "nameChanges")
+                                if (recent.size >= NAME_CHANGES_PER_MONTH) { nameNote = "Limit reached. Try again on ${nextChangeText(recent)}."; savingName = false; return@launch }
+                                changes = recent + System.currentTimeMillis()
+                            }
+                            user.updateProfile(UserProfileChangeRequest.Builder().setDisplayName(cleanName).build()).await()
+                            withTimeout(20_000) {
+                                val fields = mutableMapOf<String, Any>("name" to cleanName, "bio" to cleanBio, "statusNote" to cleanStatus, "avatarB64" to avatarB64)
+                                if (nameChanged) fields["nameChanges"] = changes
+                                db().collection("users").document(me.uid).set(fields, SetOptions.merge()).await()
+                                db().collection("usernames").document(me.username).set(mapOf("name" to cleanName), SetOptions.merge()).await()
+                                if (me.pin.isNotEmpty()) db().collection("pins").document(me.pin).set(mapOf("name" to cleanName), SetOptions.merge()).await()
+                            }
+                            if (nameChanged) runCatching { syncChatIdentity(me.uid, cleanName, null) }
+                            onProfileUpdated(me.copy(name = cleanName, bio = cleanBio, statusNote = cleanStatus, avatarB64 = avatarB64))
+                            editingName = false; nameNote = "Profile saved."
+                        } catch (e: Exception) { nameNote = "Could not update profile. ${e.localizedMessage}" }
+                        savingName = false
+                    }
                 }
-                Spacer(Modifier.width(20.dp))
-                LinkButton("Cancel", Grey) {
-                    editingName = false
-                    draftName = me.name
-                    draftBio = me.bio
-                    draftStatus = me.statusNote.ifBlank { "Available" }
-                    nameNote = ""
-                }
+                Spacer(Modifier.width(20.dp)); LinkButton("Cancel", Grey) { editingName = false; draftName = me.name; draftBio = me.bio; draftStatus = me.statusNote.ifBlank { "Available" }; nameNote = "" }
             }
-        } else {
-            LinkButton("Edit profile (name & bio)") {
-                draftName = me.name
-                draftBio = me.bio
-                draftStatus = me.statusNote.ifBlank { "Available" }
-                nameNote = ""
-                editingName = true
-            }
-        }
-        if (nameNote.isNotEmpty()) {
-            Text(nameNote, color = Yellow, fontSize = 13.sp)
-        }
+        } else LinkButton("Edit profile (name & bio)") { draftName = me.name; draftBio = me.bio; draftStatus = me.statusNote.ifBlank { "Available" }; nameNote = ""; editingName = true }
+        if (nameNote.isNotEmpty()) Text(nameNote, color = Yellow, fontSize = 13.sp)
 
-        Spacer(Modifier.height(20.dp))
-        Text("Theme", color = Grey, fontSize = 14.sp)
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(20.dp)); Text("Theme", color = Grey, fontSize = 14.sp); Spacer(Modifier.height(8.dp))
         ThemePreset.entries.chunked(4).forEach { rowPresets ->
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
+            Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 rowPresets.forEach { preset ->
                     val selected = preset == activeTheme
-                    Column(
-                        Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (selected) preset.accent else Card)
-                            .tap {
-                                ThemeStore.select(context, preset)
-                                activeTheme = preset
-                            }
-                            .padding(vertical = 10.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Box(
-                            Modifier
-                                .size(18.dp)
-                                .clip(CircleShape)
-                                .background(if (selected) Black else preset.accent)
-                        )
+                    Column(Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).background(if (selected) preset.accent else Card).tap { ThemeStore.select(context, preset); activeTheme = preset }.padding(vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Box(Modifier.size(18.dp).clip(CircleShape).background(if (selected) Black else preset.accent))
                         Spacer(Modifier.height(5.dp))
-                        Text(
-                            preset.title.substringBefore(" "),
-                            color = if (selected) Black else Color.White,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1
-                        )
+                        Text(preset.title.substringBefore(" "), color = if (selected) Black else Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                     }
                 }
                 repeat(4 - rowPresets.size) { Spacer(Modifier.weight(1f)) }
             }
         }
 
-        Spacer(Modifier.height(20.dp))
-        Text("Security", color = Grey, fontSize = 14.sp)
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(20.dp)); Text("Security", color = Grey, fontSize = 14.sp); Spacer(Modifier.height(6.dp))
         var lockOn by remember { mutableStateOf(AppLock.isEnabled(context)) }
         var lockTimeout by remember { mutableStateOf(AppLock.timeout(context)) }
         var lockNote by remember { mutableStateOf("") }
         LinkButton(if (lockOn) "App lock is on (tap to turn off)" else "Turn on app lock", Yellow) {
-            val activity = context as? FragmentActivity
-            lockNote = ""
-            if (activity == null) {
-                lockNote = "Could not open the unlock screen."
-            } else if (lockOn) {
-                AppLock.prompt(
-                    activity, "Turn off app lock",
-                    onSuccess = {
-                        AppLock.setEnabled(context, false)
-                        lockOn = false
-                    },
-                    onFail = { lockNote = it }
-                )
-            } else if (!AppLock.canAuthenticate(context)) {
-                lockNote = "Set up a screen lock or fingerprint in your phone's Settings first."
-            } else {
-                AppLock.prompt(
-                    activity, "Turn on app lock",
-                    onSuccess = {
-                        AppLock.setEnabled(context, true)
-                        lockOn = true
-                    },
-                    onFail = { lockNote = it }
-                )
-            }
+            val activity = context as? FragmentActivity; lockNote = ""
+            if (activity == null) lockNote = "Could not open the unlock screen."
+            else if (lockOn) AppLock.prompt(activity, "Turn off app lock", { AppLock.setEnabled(context, false); lockOn = false }, { lockNote = it })
+            else if (!AppLock.canAuthenticate(context)) lockNote = "Set up a screen lock or fingerprint in your phone's Settings first."
+            else AppLock.prompt(activity, "Turn on app lock", { AppLock.setEnabled(context, true); lockOn = true }, { lockNote = it })
         }
-        if (lockOn) {
-            LinkButton("Lock after: ${AppLock.timeoutLabel(lockTimeout)} (tap to change)", Yellow) {
-                lockTimeout = AppLock.nextTimeout(context)
-            }
-        }
-        if (lockNote.isNotEmpty()) {
-            Text(lockNote, color = Yellow, fontSize = 13.sp)
-        }
+        if (lockOn) LinkButton("Lock after: ${AppLock.timeoutLabel(lockTimeout)} (tap to change)", Yellow) { lockTimeout = AppLock.nextTimeout(context) }
+        if (lockNote.isNotEmpty()) Text(lockNote, color = Yellow, fontSize = 13.sp)
 
-        Spacer(Modifier.height(20.dp))
-        Text("Message Storage", color = Grey, fontSize = 14.sp)
-        Spacer(Modifier.height(8.dp))
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
-                .background(Card)
-                .padding(3.dp)
-        ) {
+        Spacer(Modifier.height(20.dp)); Text("Message Storage", color = Grey, fontSize = 14.sp); Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Card).padding(3.dp)) {
             StorageMode.entries.forEach { mode ->
                 val on = mode == storageMode
-                Box(
-                    Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (on) Yellow else Card)
-                        .tap {
-                            storageMode = mode
-                            LocalStore.setMode(context, me.uid, mode)
-                            clearedNote = ""
-                        }
-                        .padding(vertical = 10.dp),
-                    contentAlignment = Alignment.Center
-                ) {
+                Box(Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).background(if (on) Yellow else Card).tap { storageMode = mode; LocalStore.setMode(context, me.uid, mode); clearedNote = "" }.padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
                     Text(mode.title, color = if (on) Black else Color.White, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
-        Spacer(Modifier.height(8.dp))
-        Text(
-            if (storageMode == StorageMode.CLOUD)
-                "Cloud: encrypted messages stay saved on the server."
-            else
-                "Phone: messages are saved on this device and removed from the server once delivered.",
-            color = Grey,
-            fontSize = 13.sp
-        )
         if (storageMode == StorageMode.PHONE) {
-            LinkButton("Clear phone messages", Red) {
-                LocalStore.clearAll(context, me.uid)
-                clearedNote = "Phone messages cleared."
-            }
-            if (clearedNote.isNotEmpty()) {
-                Text(clearedNote, color = Yellow, fontSize = 13.sp)
-            }
+            LinkButton("Clear phone messages", Red) { LocalStore.clearAll(context, me.uid); clearedNote = "Phone messages cleared." }
+            if (clearedNote.isNotEmpty()) Text(clearedNote, color = Yellow, fontSize = 13.sp)
         }
 
-        Spacer(Modifier.height(24.dp))
-        Text("Blocked Users", color = Grey, fontSize = 14.sp)
-        Spacer(Modifier.height(6.dp))
-        if (blockedIds.isEmpty()) {
-            Text("No blocked users.", color = Grey, fontSize = 14.sp)
-        } else {
-            blockedIds.forEach { uid ->
-                val person = blockedPeople[uid]
-                val labelText = if (person != null && person.username.isNotEmpty())
-                    "${person.name}  @${person.username}"
-                else
-                    person?.name ?: uid
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        labelText,
-                        color = Color.White,
-                        fontSize = 15.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    LinkButton("Unblock", Yellow) { unblock(uid) }
-                }
+        Spacer(Modifier.height(24.dp)); Text("Blocked Users", color = Grey, fontSize = 14.sp); Spacer(Modifier.height(6.dp))
+        if (blockedIds.isEmpty()) Text("No blocked users.", color = Grey, fontSize = 14.sp)
+        else blockedIds.forEach { uid ->
+            val person = blockedPeople[uid]
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text(if (person != null && person.username.isNotEmpty()) "${person.name}  @${person.username}" else person?.name ?: uid, color = Color.White, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                Spacer(Modifier.width(12.dp)); LinkButton("Unblock", Yellow) { scope.launch { runCatching { db().collection("users").document(me.uid).collection("blocked").document(uid).delete().await() } } }
             }
         }
 
-        if (admin) {
-            Spacer(Modifier.height(24.dp))
-            LinkButton("Admin panel", Yellow) { onAdmin() }
-        }
-
-        Spacer(Modifier.height(28.dp))
-        LinkButton("Log out") {
-            auth.signOut()
-            onSignedOut()
-        }
+        if (admin) { Spacer(Modifier.height(24.dp)); LinkButton("Admin panel", Yellow) { onAdmin() } }
+        Spacer(Modifier.height(28.dp)); LinkButton("Log out") { auth.signOut(); onSignedOut() }
         if (deleting) {
-            Group {
-                Field(
-                    secret, { secret = it }, label,
-                    if (usesPassword) KeyboardType.Password else KeyboardType.NumberPassword,
-                    true
-                )
-            }
+            Group { Field(secret, { secret = it }, label, if (usesPassword) KeyboardType.Password else KeyboardType.NumberPassword, true) }
             ErrorText(error)
             LinkButton(if (busy) "Deleting..." else "Permanently delete my account", Red) {
-                if (!busy) delete()
-            }
-            LinkButton("Cancel") {
-                if (!busy) {
-                    deleting = false
-                    secret = ""
-                    error = ""
+                if (busy) return@LinkButton
+                if (secret.isEmpty()) { error = "Enter your $label."; return@LinkButton }
+                busy = true
+                scope.launch {
+                    try {
+                        user.reauthenticate(EmailAuthProvider.getCredential(user.email.orEmpty(), secret)).await()
+                        withTimeout(30_000) {
+                            val mine = db().collection("chats").whereArrayContains("members", me.uid).get().await()
+                            mine.documents.map { convoFrom(it) }.filter { it.group }.forEach { leaveGroup(it, me.uid).await() }
+                            if (me.pin.isNotEmpty()) db().collection("pins").document(me.pin).delete().await()
+                            db().collection("usernames").document(me.username).delete().await()
+                            db().collection("users").document(me.uid).delete().await()
+                        }
+                        user.delete().await(); Crypto.deleteKey(me.uid); onSignedOut()
+                    } catch (e: Exception) { error = friendly(e); busy = false }
                 }
             }
-        } else {
-            LinkButton("Delete account", Red) { deleting = true }
-        }
+            LinkButton("Cancel") { if (!busy) { deleting = false; secret = ""; error = "" } }
+        } else LinkButton("Delete account", Red) { deleting = true }
         Spacer(Modifier.height(24.dp))
     }
 }
