@@ -51,6 +51,7 @@ import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -124,11 +125,31 @@ private fun btShrinkPhoto(bytes: ByteArray): ByteArray? {
     return out.toByteArray()
 }
 
+private const val MAX_BT_GUESTS = 4
+
+/** One phone connected to this phone. The remote phone is the room host when [remoteIsHost] is true. */
+private class BtPeer(
+    val socket: BluetoothSocket,
+    val deviceName: String,
+    val remoteIsHost: Boolean
+) {
+    @Volatile var uid: String = ""
+    @Volatile var name: String = ""
+    @Volatile var username: String = ""
+    val lock = Any()
+}
+
 object BluetoothMesh {
     private var serverSocket: BluetoothServerSocket? = null
-    private var activeSocket: BluetoothSocket? = null
-    private var readerJob: Job? = null
     private var serverJob: Job? = null
+    private val peers = java.util.concurrent.CopyOnWriteArrayList<BtPeer>()
+    private val readerJobs = java.util.concurrent.CopyOnWriteArrayList<Job>()
+
+    @Volatile
+    private var hostingWanted = false
+
+    @Volatile
+    private var roomId = ""
 
     private val _connected = mutableStateOf(false)
     var connected: Boolean
@@ -198,6 +219,60 @@ object BluetoothMesh {
         }
     }
 
+
+    private fun roomFor(uid: String) = "bt_room_$uid"
+
+    private fun chatIdFor(me: Me): String =
+        roomId.ifBlank { offlineChatId(me.uid, peerUid) }
+
+    /** Recomputes what the screen shows from the phones that are connected right now. */
+    private suspend fun refresh() {
+        withContext(Dispatchers.Main) {
+            val list = peers.toList()
+            connected = list.isNotEmpty()
+            if (list.isEmpty()) {
+                peerName = ""
+                peerUid = ""
+                peerUsername = ""
+            } else if (hostingWanted && list.size > 1) {
+                peerName = "Room of ${list.size + 1} people"
+                peerUid = ""
+                peerUsername = ""
+                statusText = list.joinToString(", ") { it.name.ifBlank { it.deviceName.ifBlank { "Friend" } } }
+            } else {
+                val first = list[0]
+                peerName = first.name.ifBlank { first.deviceName.ifBlank { "Nearby Friend" } }
+                peerUid = first.uid
+                peerUsername = first.username
+                statusText = "Connected via Bluetooth"
+            }
+        }
+    }
+
+    private fun writePacket(peer: BtPeer, json: JSONObject) {
+        val bytes = json.toString().toByteArray(Charsets.UTF_8)
+        synchronized(peer.lock) {
+            val out = DataOutputStream(peer.socket.outputStream)
+            out.writeInt(bytes.size)
+            out.write(bytes)
+            out.flush()
+        }
+    }
+
+    private fun dropPeer(peer: BtPeer): Boolean {
+        val removed = peers.remove(peer)
+        runCatching { peer.socket.close() }
+        return removed
+    }
+
+    private fun relayToOthers(from: BtPeer, json: JSONObject) {
+        if (!hostingWanted) return
+        for (other in peers) {
+            if (other !== from) runCatching { writePacket(other, json) }
+        }
+    }
+
+    /** Opens a room: up to [MAX_BT_GUESTS] phones can connect, and this phone passes messages between them. */
     @SuppressLint("MissingPermission")
     fun startHosting(context: Context, me: Me, scope: CoroutineScope) {
         val bt = adapter(context)
@@ -210,21 +285,28 @@ object BluetoothMesh {
             return
         }
         stopServerOnly()
-        statusText = "Waiting for nearby friend to connect..."
+        hostingWanted = true
+        roomId = roomFor(me.uid)
+        if (peers.isEmpty()) statusText = "Waiting for nearby friends to connect..."
         serverJob = scope.launch(Dispatchers.IO) {
+            var opened: BluetoothServerSocket? = null
             try {
                 val srv = bt.listenUsingRfcommWithServiceRecord(AMBRA_BT_SERVICE, AMBRA_BT_UUID)
+                opened = srv
                 serverSocket = srv
-                val client = srv.accept()
-                srv.close()
-                serverSocket = null
-                attachSocket(context, me, client, scope)
+                while (peers.size < MAX_BT_GUESTS) {
+                    val client = srv.accept()
+                    runCatching { attachSocket(context, me, client, scope, remoteIsHost = false) }
+                }
             } catch (_: Exception) {
-                if (!connected) {
+                if (peers.isEmpty()) {
                     withContext(Dispatchers.Main) {
-                        statusText = "Stopped listening."
+                        if (!connected) statusText = "Stopped listening."
                     }
                 }
+            } finally {
+                runCatching { opened?.close() }
+                if (serverSocket === opened) serverSocket = null
             }
         }
     }
@@ -244,7 +326,7 @@ object BluetoothMesh {
                 val device: BluetoothDevice = bt.getRemoteDevice(address)
                 val sock = device.createRfcommSocketToServiceRecord(AMBRA_BT_UUID)
                 sock.connect()
-                attachSocket(context, me, sock, scope)
+                attachSocket(context, me, sock, scope, remoteIsHost = true)
             } catch (_: Exception) {
                 withContext(Dispatchers.Main) {
                     connected = false
@@ -254,44 +336,38 @@ object BluetoothMesh {
         }
     }
 
-    private fun writePacket(sock: BluetoothSocket, json: JSONObject) {
-        val bytes = json.toString().toByteArray(Charsets.UTF_8)
-        val out = DataOutputStream(sock.outputStream)
-        synchronized(out) {
-            out.writeInt(bytes.size)
-            out.write(bytes)
-            out.flush()
-        }
-    }
-
     @SuppressLint("MissingPermission")
     private suspend fun attachSocket(
         context: Context,
         me: Me,
         socket: BluetoothSocket,
-        scope: CoroutineScope
+        scope: CoroutineScope,
+        remoteIsHost: Boolean
     ) {
-        activeSocket = socket
-        val remoteDeviceName = runCatching { socket.remoteDevice?.name }.getOrNull().orEmpty()
-        withContext(Dispatchers.Main) {
-            connected = true
-            peerName = remoteDeviceName.ifBlank { "Nearby Friend" }
-            statusText = "Connected via Bluetooth"
-        }
+        val deviceName = runCatching { socket.remoteDevice?.name }.getOrNull().orEmpty()
+        val peer = BtPeer(socket, deviceName, remoteIsHost)
+        peers.add(peer)
+        refresh()
 
         val input = DataInputStream(socket.inputStream)
+        try {
+            writePacket(
+                peer,
+                JSONObject().apply {
+                    put("type", "hello")
+                    put("uid", me.uid)
+                    put("username", me.username)
+                    put("name", me.name)
+                    put("host", hostingWanted)
+                }
+            )
+        } catch (_: Exception) {
+            dropPeer(peer)
+            refresh()
+            return
+        }
 
-        writePacket(
-            socket,
-            JSONObject().apply {
-                put("type", "hello")
-                put("uid", me.uid)
-                put("username", me.username)
-                put("name", me.name)
-            }
-        )
-
-        readerJob = scope.launch(Dispatchers.IO) {
+        val job = scope.launch(Dispatchers.IO) {
             try {
                 while (true) {
                     val len = input.readInt()
@@ -303,84 +379,90 @@ object BluetoothMesh {
                         "hello" -> {
                             val rUid = obj.optString("uid")
                             val rUser = obj.optString("username")
-                            val rName = obj.optString("name").ifBlank { rUser.ifBlank { remoteDeviceName } }
-                            val chatId = offlineChatId(me.uid, rUid)
-                            val saved = LocalStore.load(context, me.uid, chatId).map { s ->
-                                val sender = if (s.from == me.uid) me.name else rName
-                                when (s.kind) {
-                                    "photo" -> BtMessage(
-                                        id = s.id,
-                                        fromUid = s.from,
-                                        fromName = sender,
-                                        kind = "photo",
-                                        mediaBytes = s.data,
-                                        photo = btDecodePhoto(s.data, 2),
-                                        atMillis = s.atMillis
-                                    )
-                                    "audio" -> BtMessage(
-                                        id = s.id,
-                                        fromUid = s.from,
-                                        fromName = sender,
-                                        kind = "audio",
-                                        text = "Voice note",
-                                        mediaBytes = s.data,
-                                        atMillis = s.atMillis
-                                    )
-                                    else -> BtMessage(
-                                        id = s.id,
-                                        fromUid = s.from,
-                                        fromName = sender,
-                                        kind = "text",
-                                        text = String(s.data, Charsets.UTF_8),
-                                        atMillis = s.atMillis
-                                    )
+                            val rName = obj.optString("name").ifBlank { rUser.ifBlank { deviceName } }
+                            peer.uid = rUid
+                            peer.username = rUser
+                            peer.name = rName
+                            if (remoteIsHost) roomId = roomFor(rUid)
+                            val ids = listOf(roomId, offlineChatId(me.uid, rUid)).filter { it.isNotBlank() }.distinct()
+                            val saved = ids.flatMap { id ->
+                                LocalStore.load(context, me.uid, id).map { st ->
+                                    val sender = if (st.from == me.uid) me.name else if (st.from == rUid) rName else "Friend"
+                                    when (st.kind) {
+                                        "photo" -> BtMessage(
+                                            id = st.id,
+                                            fromUid = st.from,
+                                            fromName = sender,
+                                            kind = "photo",
+                                            mediaBytes = st.data,
+                                            photo = btDecodePhoto(st.data, 2),
+                                            atMillis = st.atMillis
+                                        )
+                                        "audio" -> BtMessage(
+                                            id = st.id,
+                                            fromUid = st.from,
+                                            fromName = sender,
+                                            kind = "audio",
+                                            text = "Voice note",
+                                            mediaBytes = st.data,
+                                            atMillis = st.atMillis
+                                        )
+                                        else -> BtMessage(
+                                            id = st.id,
+                                            fromUid = st.from,
+                                            fromName = sender,
+                                            kind = "text",
+                                            text = String(st.data, Charsets.UTF_8),
+                                            atMillis = st.atMillis
+                                        )
+                                    }
                                 }
-                            }
+                            }.distinctBy { it.id }.sortedBy { it.atMillis }
                             withContext(Dispatchers.Main) {
-                                peerUid = rUid
-                                peerUsername = rUser
-                                if (rName.isNotBlank()) peerName = rName
-                                liveMessages = saved
+                                if (liveMessages.isEmpty()) liveMessages = saved
                             }
+                            refresh()
                         }
                         "msg" -> {
                             val msgId = obj.optString("id", UUID.randomUUID().toString())
                             val fromUid = obj.optString("fromUid")
-                            val fromName = obj.optString("fromName", peerName)
+                            val fromName = obj.optString("fromName", peer.name)
                             val kind = obj.optString("kind", "text")
                             val text = obj.optString("text")
                             val mediaB64 = obj.optString("media")
                             val atMillis = obj.optLong("at", System.currentTimeMillis())
-                            val chatId = offlineChatId(me.uid, fromUid.ifBlank { peerUid })
-
-                            val mediaBytes = if (mediaB64.isNotEmpty()) {
-                                runCatching { Base64.decode(mediaB64, Base64.NO_WRAP) }.getOrNull()
-                            } else {
-                                null
-                            }
-
-                            val storeBytes = mediaBytes ?: text.toByteArray(Charsets.UTF_8)
-                            LocalStore.save(
-                                context,
-                                me.uid,
-                                chatId,
-                                StoredMessage(msgId, fromUid, atMillis, kind, storeBytes)
-                            )
-                            val bmp = if (kind == "photo" && mediaBytes != null) btDecodePhoto(mediaBytes, 2) else null
-                            val incoming = BtMessage(
-                                id = msgId,
-                                fromUid = fromUid,
-                                fromName = fromName,
-                                kind = kind,
-                                text = if (kind == "audio") "Voice note" else text,
-                                mediaBytes = mediaBytes,
-                                photo = bmp,
-                                atMillis = atMillis
-                            )
-                            withContext(Dispatchers.Main) {
-                                if (liveMessages.none { it.id == msgId }) {
-                                    liveMessages = liveMessages + incoming
+                            val chatId = roomId.ifBlank { offlineChatId(me.uid, fromUid.ifBlank { peer.uid }) }
+                            val duplicate = withContext(Dispatchers.Main) { liveMessages.any { it.id == msgId } }
+                            if (!duplicate) {
+                                val mediaBytes = if (mediaB64.isNotEmpty()) {
+                                    runCatching { Base64.decode(mediaB64, Base64.NO_WRAP) }.getOrNull()
+                                } else {
+                                    null
                                 }
+                                val storeBytes = mediaBytes ?: text.toByteArray(Charsets.UTF_8)
+                                LocalStore.save(
+                                    context,
+                                    me.uid,
+                                    chatId,
+                                    StoredMessage(msgId, fromUid, atMillis, kind, storeBytes)
+                                )
+                                val bmp = if (kind == "photo" && mediaBytes != null) btDecodePhoto(mediaBytes, 2) else null
+                                val incoming = BtMessage(
+                                    id = msgId,
+                                    fromUid = fromUid,
+                                    fromName = fromName,
+                                    kind = kind,
+                                    text = if (kind == "audio") "Voice note" else text,
+                                    mediaBytes = mediaBytes,
+                                    photo = bmp,
+                                    atMillis = atMillis
+                                )
+                                withContext(Dispatchers.Main) {
+                                    if (liveMessages.none { it.id == msgId }) {
+                                        liveMessages = liveMessages + incoming
+                                    }
+                                }
+                                relayToOthers(peer, obj)
                             }
                         }
                         "react" -> {
@@ -397,18 +479,31 @@ object BluetoothMesh {
                                     }
                                 }
                             }
+                            relayToOthers(peer, obj)
                         }
                     }
                 }
             } catch (_: Exception) {
                 // Connection closed
             } finally {
-                withContext(Dispatchers.Main) {
-                    connected = false
-                    statusText = "Disconnected"
+                withContext(NonCancellable) {
+                    val removed = dropPeer(peer)
+                    if (removed) {
+                        refresh()
+                        withContext(Dispatchers.Main) {
+                            if (peers.isEmpty()) {
+                                statusText = if (hostingWanted) "Waiting for nearby friends to connect..." else "Disconnected"
+                            }
+                        }
+                        // A seat opened up in the room, so start listening again.
+                        if (hostingWanted && serverSocket == null && peers.size < MAX_BT_GUESTS) {
+                            startHosting(context, me, scope)
+                        }
+                    }
                 }
             }
         }
+        readerJobs.add(job)
     }
 
     fun sendText(context: Context, me: Me, text: String, scope: CoroutineScope) {
@@ -429,10 +524,11 @@ object BluetoothMesh {
         mediaBytes: ByteArray?,
         scope: CoroutineScope
     ) {
-        val sock = activeSocket ?: return
+        val targets = peers.toList()
+        if (targets.isEmpty()) return
         val msgId = UUID.randomUUID().toString()
         val now = System.currentTimeMillis()
-        val chatId = offlineChatId(me.uid, peerUid)
+        val chatId = chatIdFor(me)
         val storeBytes = mediaBytes ?: text.toByteArray(Charsets.UTF_8)
 
         LocalStore.save(
@@ -455,24 +551,31 @@ object BluetoothMesh {
         liveMessages = liveMessages + outgoing
 
         scope.launch(Dispatchers.IO) {
-            try {
-                val payload = JSONObject().apply {
-                    put("type", "msg")
-                    put("id", msgId)
-                    put("fromUid", me.uid)
-                    put("fromName", me.name)
-                    put("kind", kind)
-                    put("text", text)
-                    if (mediaBytes != null) {
-                        put("media", Base64.encodeToString(mediaBytes, Base64.NO_WRAP))
-                    }
-                    put("at", now)
+            val payload = JSONObject().apply {
+                put("type", "msg")
+                put("id", msgId)
+                put("fromUid", me.uid)
+                put("fromName", me.name)
+                put("kind", kind)
+                put("text", text)
+                if (mediaBytes != null) {
+                    put("media", Base64.encodeToString(mediaBytes, Base64.NO_WRAP))
                 }
-                writePacket(sock, payload)
-            } catch (_: Exception) {
+                put("at", now)
+            }
+            var failed = false
+            for (target in targets) {
+                try {
+                    writePacket(target, payload)
+                } catch (_: Exception) {
+                    failed = true
+                    dropPeer(target)
+                }
+            }
+            if (failed) {
+                refresh()
                 withContext(Dispatchers.Main) {
-                    connected = false
-                    statusText = "Send failed — connection lost."
+                    if (peers.isEmpty()) statusText = "Send failed — connection lost."
                 }
             }
         }
@@ -489,25 +592,21 @@ object BluetoothMesh {
                 m.copy(reactions = updated)
             }
         }
-        val sock = activeSocket ?: return
+        val targets = peers.toList()
+        if (targets.isEmpty()) return
         scope.launch(Dispatchers.IO) {
-            runCatching {
-                writePacket(
-                    sock,
-                    JSONObject().apply {
-                        put("type", "react")
-                        put("msgId", msgId)
-                        put("fromUid", me.uid)
-                        put("emoji", nextEmoji)
-                    }
-                )
+            val packet = JSONObject().apply {
+                put("type", "react")
+                put("msgId", msgId)
+                put("fromUid", me.uid)
+                put("emoji", nextEmoji)
             }
+            for (t in targets) runCatching { writePacket(t, packet) }
         }
     }
 
     fun deleteLocalMessage(context: Context, me: Me, msgId: String) {
-        val chatId = offlineChatId(me.uid, peerUid)
-        LocalStore.remove(context, me.uid, chatId, msgId)
+        LocalStore.remove(context, me.uid, chatIdFor(me), msgId)
         liveMessages = liveMessages.filterNot { it.id == msgId }
     }
 
@@ -524,11 +623,14 @@ object BluetoothMesh {
     }
 
     fun disconnect() {
+        hostingWanted = false
         stopServerOnly()
-        readerJob?.cancel()
-        readerJob = null
-        runCatching { activeSocket?.close() }
-        activeSocket = null
+        readerJobs.forEach { it.cancel() }
+        readerJobs.clear()
+        val old = peers.toList()
+        peers.clear()
+        old.forEach { runCatching { it.socket.close() } }
+        roomId = ""
         connected = false
         peerName = ""
         peerUid = ""
@@ -536,6 +638,7 @@ object BluetoothMesh {
         liveMessages = emptyList()
         statusText = "Not connected"
     }
+
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -819,7 +922,7 @@ fun BluetoothScreen(me: Me, onBack: () -> Unit) {
             ) {
                 Spacer(Modifier.height(16.dp))
                 Text(
-                    "Chat, share photos & voice notes directly phone-to-phone over Bluetooth with no internet required.",
+                    "Chat, share photos & voice notes phone-to-phone over Bluetooth with no internet. Tap Host / Listen to open a room for up to $MAX_BT_GUESTS friends, or tap a phone below to join someone else's room.",
                     color = Grey,
                     fontSize = 14.sp
                 )
@@ -930,6 +1033,14 @@ fun BluetoothScreen(me: Me, onBack: () -> Unit) {
                         modifier = Modifier.fillMaxWidth(),
                         horizontalAlignment = if (mine) Alignment.End else Alignment.Start
                     ) {
+                        if (!mine && msg.fromName.isNotBlank()) {
+                            Text(
+                                msg.fromName,
+                                color = Grey,
+                                fontSize = 12.sp,
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                            )
+                        }
                         Box(
                             modifier = Modifier
                                 .widthIn(max = 280.dp)
