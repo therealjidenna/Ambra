@@ -87,7 +87,7 @@ private val QUICK_REACTIONS = listOf("👍", "❤️", "😂", "😮", "🔥")
 
 /** Full-screen photo: pinch to zoom, drag to move, double-tap to zoom in or out. */
 @Composable
-private fun PhotoViewer(bytes: ByteArray, onClose: () -> Unit) {
+fun PhotoViewer(bytes: ByteArray, onClose: () -> Unit) {
     val bitmap by produceState<Bitmap?>(null, bytes) {
         value = withContext(Dispatchers.Default) {
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
