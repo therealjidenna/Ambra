@@ -14,6 +14,7 @@ import android.os.IBinder
 import android.util.Base64
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.ListenerRegistration
+import com.google.firebase.firestore.SetOptions
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -56,7 +57,7 @@ class MessageWatcher : Service() {
             .setOngoing(true)
             .build()
         if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(WATCH_ID, note, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            startForeground(WATCH_ID, note, ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING)
         } else {
             startForeground(WATCH_ID, note)
         }
@@ -135,6 +136,15 @@ class MessageWatcher : Service() {
         for (chat in chats) {
             val updated = chat.updatedAtMillis
             if (updated <= 0L) continue
+
+            // Tell the sender this phone has the message (the grey double tick).
+            if (chat.lastSender.isNotEmpty() && chat.lastSender != uid &&
+                (chat.deliveredMillis[uid] ?: 0L) < updated &&
+                (chat.lastReadMillis[uid] ?: 0L) < updated
+            ) {
+                db().collection("chats").document(chat.id)
+                    .set(mapOf("delivered" to mapOf(uid to updated)), SetOptions.merge())
+            }
 
             val read = chat.lastReadMillis[uid] ?: 0L
             if (chat.lastSender == uid || read >= updated) {
