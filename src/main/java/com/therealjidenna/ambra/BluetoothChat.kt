@@ -654,6 +654,7 @@ fun BluetoothScreen(me: Me, onBack: () -> Unit) {
     var draft by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("") }
     var selectedMsg by remember { mutableStateOf<BtMessage?>(null) }
+    var viewingPhoto by remember { mutableStateOf<ByteArray?>(null) }
 
     // Voice note recorder & player state
     var recording by remember { mutableStateOf(false) }
@@ -974,6 +975,10 @@ fun BluetoothScreen(me: Me, onBack: () -> Unit) {
                 }
             }
         } else {
+            viewingPhoto?.let { bytes ->
+                PhotoViewer(bytes) { viewingPhoto = null }
+            }
+
             val activeAction = selectedMsg
             if (activeAction != null) {
                 Column(
@@ -1047,7 +1052,11 @@ fun BluetoothScreen(me: Me, onBack: () -> Unit) {
                                 .clip(RoundedCornerShape(16.dp))
                                 .background(if (mine) Yellow else Card)
                                 .combinedClickable(
-                                    onClick = { if (msg.kind == "audio") playAudio(msg) },
+                                    onClick = {
+                                        val bytes = msg.mediaBytes
+                                        if (msg.kind == "audio") playAudio(msg)
+                                        else if (msg.kind == "photo" && bytes != null) viewingPhoto = bytes
+                                    },
                                     onLongClick = { selectedMsg = msg }
                                 )
                                 .padding(if (msg.photo != null) 6.dp else 12.dp)
