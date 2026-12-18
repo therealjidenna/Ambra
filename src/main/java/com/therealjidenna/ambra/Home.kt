@@ -1834,32 +1834,44 @@ private fun AccountScreen(
         Spacer(Modifier.height(20.dp))
         Text("Theme", color = Grey, fontSize = 14.sp)
         Spacer(Modifier.height(8.dp))
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            ThemePreset.entries.forEach { preset ->
-                val selected = preset == activeTheme
-                Box(
-                    Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (selected) preset.accent else Card)
-                        .tap {
-                            ThemeStore.select(context, preset)
-                            activeTheme = preset
-                        }
-                        .padding(vertical = 10.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        preset.title.substringBefore(" "),
-                        color = if (selected) Black else Color.White,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1
-                    )
+        ThemePreset.entries.chunked(4).forEach { rowPresets ->
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                rowPresets.forEach { preset ->
+                    val selected = preset == activeTheme
+                    Column(
+                        Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (selected) preset.accent else Card)
+                            .tap {
+                                ThemeStore.select(context, preset)
+                                activeTheme = preset
+                            }
+                            .padding(vertical = 10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Box(
+                            Modifier
+                                .size(18.dp)
+                                .clip(CircleShape)
+                                .background(if (selected) Black else preset.accent)
+                        )
+                        Spacer(Modifier.height(5.dp))
+                        Text(
+                            preset.title.substringBefore(" "),
+                            color = if (selected) Black else Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
                 }
+                repeat(4 - rowPresets.size) { Spacer(Modifier.weight(1f)) }
             }
         }
 
