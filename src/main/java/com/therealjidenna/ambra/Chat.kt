@@ -16,23 +16,40 @@ import android.os.Build
 import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
@@ -44,16 +61,26 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -80,9 +107,14 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.sqrt
 
 private const val MAX_PHOTO_BYTES = 700_000
 private const val MAX_AUDIO_BYTES = 850_000
+private const val MAX_RECORD_MILLIS = 60_000L
 private val QUICK_REACTIONS = listOf("👍", "❤️", "😂", "😮", "🔥")
 
 /** Full-screen photo: pinch to zoom, drag to move, double-tap to zoom in or out. */
@@ -454,6 +486,11 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
     var recordFile by remember { mutableStateOf<File?>(null) }
     var playingMsgId by remember { mutableStateOf<String?>(null) }
     var player by remember { mutableStateOf<MediaPlayer?>(null) }
+    var recordMillis by remember { mutableStateOf(0L) }
+    var slideDx by remember { mutableStateOf(0f) }
+    val levels = remember { mutableStateListOf<Float>() }
+    val haptic = LocalHapticFeedback.current
+    val cancelPx = with(LocalDensity.current) { 90.dp.toPx() }
 
     // Shared notes state
     var notesOpen by remember { mutableStateOf(false) }
@@ -751,6 +788,18 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
         }
     }
 
+    fun cancelRecording() {
+        if (!recording) return
+        recording = false
+        val mr = recorder
+        val file = recordFile
+        recorder = null
+        recordFile = null
+        runCatching { mr?.stop() }
+        runCatching { mr?.release() }
+        file?.delete()
+    }
+
     fun stopAndSendRecording() {
         if (!recording) return
         recording = false
@@ -758,10 +807,8 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
         val file = recordFile
         recorder = null
         recordFile = null
-        runCatching {
-            mr?.stop()
-            mr?.release()
-        }
+        runCatching { mr?.stop() }
+        runCatching { mr?.release() }
         if (file == null || !file.exists()) return
         sending = true
         scope.launch {
@@ -783,8 +830,66 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
     val audioPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (granted) startRecording() else status = "Microphone permission needed for voice notes."
+        // Recording is hold-to-record, so after the permission prompt the person holds the mic again.
+        if (!granted) status = "Microphone permission needed for voice notes."
     }
+
+    // Keeps the recording timer and the waveform moving, and stops at the time limit.
+    LaunchedEffect(recording) {
+        if (!recording) {
+            recordMillis = 0L
+            slideDx = 0f
+            levels.clear()
+            return@LaunchedEffect
+        }
+        val begun = System.currentTimeMillis()
+        while (recording) {
+            recordMillis = System.currentTimeMillis() - begun
+            val amp = runCatching { recorder?.maxAmplitude ?: 0 }.getOrDefault(0)
+            levels.add(sqrt(amp / 32767f).coerceIn(0.08f, 1f))
+            if (levels.size > 48) levels.removeAt(0)
+            if (recordMillis >= MAX_RECORD_MILLIS) {
+                stopAndSendRecording()
+                break
+            }
+            delay(80)
+        }
+    }
+
+    // Called when a finger goes down on the mic. True means recording has started.
+    val onMicDown by rememberUpdatedState(
+        newValue = fun(): Boolean {
+            if (sending || blocked || !memberOfChat) return false
+            if (!hasAudioPermission(context)) {
+                audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                return false
+            }
+            startRecording()
+            if (recording) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            return recording
+        }
+    )
+
+    // Called when the finger lifts: slide left to cancel, a quick tap is ignored, otherwise it sends.
+    val onMicRelease by rememberUpdatedState(
+        newValue = fun(heldMillis: Long, dx: Float) {
+            if (!recording) return
+            when {
+                dx <= -cancelPx -> {
+                    cancelRecording()
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                }
+                heldMillis < 500L -> {
+                    cancelRecording()
+                    status = "Hold the mic to record, then let go to send."
+                }
+                else -> {
+                    stopAndSendRecording()
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                }
+            }
+        }
+    )
 
     val locationPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -2083,28 +2188,34 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
             }
         }
 
-        if (attachOpen) {
+        AnimatedVisibility(
+            visible = attachOpen && editingMsg == null && !recording,
+            enter = expandVertically(tween(180)) + fadeIn(tween(180)),
+            exit = shrinkVertically(tween(150)) + fadeOut(tween(150))
+        ) {
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .background(Segment)
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .background(Card)
+                    .padding(horizontal = 28.dp, vertical = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(32.dp),
+                verticalAlignment = Alignment.Top
             ) {
-                Text("Photo:", color = Grey, fontSize = 13.sp)
-                LinkButton("Camera", Yellow) {
-                    attachOpen = false
-                    openCamera()
-                }
-                LinkButton("Gallery", Yellow) {
+                CmpAttachTile("Photos", CmpGlyphKind.PHOTO) {
                     attachOpen = false
                     if (!sending) {
                         AppLock.expectReturn()
                         pickPhoto.launch("image/*")
                     }
                 }
-                LinkButton("Close", Grey) { attachOpen = false }
+                CmpAttachTile("Camera", CmpGlyphKind.CAMERA) {
+                    attachOpen = false
+                    openCamera()
+                }
+                CmpAttachTile("Location", CmpGlyphKind.PIN) {
+                    attachOpen = false
+                    sendCheckIn()
+                }
             }
         }
 
@@ -2144,62 +2255,98 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                 fontSize = 14.sp,
                 modifier = Modifier.padding(16.dp)
             )
-            else -> Row(
-                Modifier
-                    .fillMaxWidth()
-                    .background(Card)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (editingMsg == null) {
-                    LinkButton("+") { if (!sending) attachOpen = !attachOpen }
-                    Spacer(Modifier.width(8.dp))
-                    LinkButton("Pin", Yellow) { if (!sending) sendCheckIn() }
-                    Spacer(Modifier.width(8.dp))
-                    LinkButton(if (recording) "Stop" else "Mic", if (recording) Red else Yellow) {
-                        if (sending) return@LinkButton
-                        if (recording) stopAndSendRecording()
-                        else if (hasAudioPermission(context)) startRecording()
-                        else audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                    }
-                    Spacer(Modifier.width(8.dp))
-                }
-                BasicTextField(
-                    value = draft,
-                    onValueChange = { next ->
-                        draft = next
-                        if (editingMsg == null) {
-                            val now = System.currentTimeMillis()
-                            if (next.isNotBlank() && now - lastTypingPing > 3_000L) {
-                                lastTypingPing = now
-                                setTyping(chat.id, me.uid, true)
-                            } else if (next.isBlank() && lastTypingPing != 0L) {
-                                lastTypingPing = 0L
-                                setTyping(chat.id, me.uid, false)
-                            }
-                        }
-                    },
-                    textStyle = TextStyle(color = Color.White, fontSize = 16.sp),
-                    cursorBrush = SolidColor(Yellow),
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Segment)
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    decorationBox = { input ->
-                        if (draft.isEmpty()) Text("Message", color = Grey, fontSize = 16.sp)
-                        input()
-                    }
+            else -> {
+                val plusTurn by animateFloatAsState(
+                    targetValue = if (attachOpen) 45f else 0f,
+                    animationSpec = tween(180),
+                    label = "plusTurn"
                 )
-                if (editingMsg == null && draft.isNotBlank() && !sending) {
-                    Spacer(Modifier.width(8.dp))
-                    LinkButton("Later", Grey) { schedulePickerOpen = !schedulePickerOpen }
-                }
-                Spacer(Modifier.width(8.dp))
-                LinkButton(if (sending) "..." else if (editingMsg != null) "Save" else "Send") {
-                    if (!sending) send()
-                }
-            }
-        }
-    }
-}
+                val micScale by animateFloatAsState(
+                    targetValue = if (recording) 1.45f else 1f,
+                    animationSpec = tween(160),
+                    label = "micScale"
+                )
+                val showMic = editingMsg == null && draft.isBlank()
+
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(Segment)
+                )
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(Black)
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.Bottom
+                ) {
+                    if (recording) {
+                        CmpRecordingStrip(
+                            millis = recordMillis,
+                            levels = levels,
+                            slideDx = slideDx,
+                            cancelling = slideDx <= -cancelPx,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(36.dp)
+                        )
+                    } else {
+                        if (editingMsg == null) {
+                            Box(
+                                Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(Segment)
+                                    .tap {
+                                        if (!sending) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            attachOpen = !attachOpen
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CmpGlyph(
+                                    CmpGlyphKind.PLUS,
+                                    Color.White,
+                                    Modifier
+                                        .size(18.dp)
+                                        .graphicsLayer { rotationZ = plusTurn }
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .heightIn(min = 36.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(Segment)
+                                .padding(horizontal = 14.dp, vertical = 7.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            if (draft.isEmpty()) {
+                                Text("Message", color = Grey.copy(alpha = 0.75f), fontSize = 16.sp)
+                            }
+                            BasicTextField(
+                                value = draft,
+                                onValueChange = { next ->
+                                    draft = next
+                                    if (editingMsg == null) {
+                                        val now = System.currentTimeMillis()
+                                        if (next.isNotBlank() && now - lastTypingPing > 3_000L) {
+                                            lastTypingPing = now
+                                            setTyping(chat.id, me.uid, true)
+                                        } else if (next.isBlank() && lastTypingPing != 0L) {
+                                            lastTypingPing = 0L
+                                            setTyping(chat.id, me.uid, false)
+                                        }
+                                    }
+                                },
+                                textStyle = TextStyle(color = Color.White, fontSize = 16.sp),
+                                cursorBrush = SolidColor(Yellow),
+                                maxLines = 5,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                   
