@@ -3,4 +3,7 @@
     <cache-path
         name="camera"
         path="camera/" />
+    <cache-path
+        name="docs"
+        path="docs/" />
 </paths>
