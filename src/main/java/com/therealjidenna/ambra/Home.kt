@@ -335,8 +335,19 @@ private suspend fun claim(user: FirebaseUser, username: String): Me {
 
 private suspend fun ensurePin(uid: String, name: String, username: String, publicKey: String): String {
     val profile = db().collection("users").document(uid)
-    val saved = withTimeout(20_000) { profile.get().await() }.getString("pin")
+    // The PIN lives in a private document only you can read, not in your public profile.
+    val secret = profile.collection("private").document("info")
+    val saved = withTimeout(20_000) { secret.get().await() }.getString("pin")
     if (!saved.isNullOrEmpty()) return saved
+    // Older accounts kept the PIN in the public profile: move it across.
+    val old = withTimeout(20_000) { profile.get().await() }.getString("pin")
+    if (!old.isNullOrEmpty()) {
+        runCatching {
+            secret.set(mapOf("pin" to old)).await()
+            profile.update("pin", FieldValue.delete()).await()
+        }
+        return old
+    }
     val random = SecureRandom()
     repeat(8) {
         val pin = (1..8).map { PIN_LETTERS[random.nextInt(PIN_LETTERS.length)] }.joinToString("")
@@ -346,7 +357,7 @@ private suspend fun ensurePin(uid: String, name: String, username: String, publi
                 if (transaction.get(entry).exists()) false
                 else {
                     transaction.set(entry, mapOf("uid" to uid, "name" to name, "username" to username, "publicKey" to publicKey))
-                    transaction.set(profile, mapOf("pin" to pin), SetOptions.merge())
+                    transaction.set(secret, mapOf("pin" to pin))
                     true
                 }
             }.await()
@@ -428,6 +439,7 @@ fun HomeScreen(auth: FirebaseAuth, user: FirebaseUser, onSignedOut: () -> Unit) 
     var profileChat by remember { mutableStateOf<Convo?>(null) }
     var showAccount by remember { mutableStateOf(false) }
     var showBluetooth by remember { mutableStateOf(false) }
+    var showUpdates by remember { mutableStateOf(false) }
     var showAdmin by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var showStarred by remember { mutableStateOf(false) }
@@ -469,11 +481,12 @@ fun HomeScreen(auth: FirebaseAuth, user: FirebaseUser, onSignedOut: () -> Unit) 
             ContactProfileScreen(chatForProfile, current.uid, { profileChat = null }) { profileChat = null; open = chatForProfile }
         }
         newGroup -> { BackHandler { newGroup = false }; NewGroupScreen(current, { newGroup = false }) { newGroup = false; open = it } }
+        showUpdates -> { BackHandler { showUpdates = false }; UpdatesScreen(current) { showUpdates = false } }
         showAdmin -> { BackHandler { showAdmin = false }; AdminScreen(current) { showAdmin = false } }
         showAccount -> { BackHandler { showAccount = false }; AccountScreen(auth, user, current, { me = it }, { showAccount = false }, onSignedOut) { showAdmin = true } }
         showStarred -> { BackHandler { showStarred = false }; StarredScreen(current, { showStarred = false }) { showStarred = false; showSettings = false; open = it } }
         showSettings -> { BackHandler { showSettings = false }; SettingsScreen(current, adminUser, { showSettings = false }, { showAccount = true }, { showStarred = true }) { showAdmin = true } }
-        else -> ChatListScreen(current, { showSettings = true }, { showBluetooth = true }, { newGroup = true }, { profileChat = it }) { open = it }
+        else -> ChatListScreen(current, { showSettings = true }, { showBluetooth = true }, { showUpdates = true }, { newGroup = true }, { profileChat = it }) { open = it }
     }
 }
 
@@ -483,6 +496,7 @@ private fun ChatListScreen(
     me: Me,
     onSettings: () -> Unit,
     onBluetooth: () -> Unit,
+    onUpdates: () -> Unit,
     onNewGroup: () -> Unit,
     onProfile: (Convo) -> Unit,
     onOpen: (Convo) -> Unit
@@ -750,7 +764,7 @@ private fun ChatListScreen(
         Line()
         Row(Modifier.fillMaxWidth().background(Black).padding(top = 8.dp, bottom = 6.dp)) {
             BottomTab("\uD83D\uDCAC", "Chats", true, Modifier.weight(1f)) {}
-            BottomTab("\u25CE", "Updates", false, Modifier.weight(1f)) { Toast.makeText(context, "Updates are coming soon.", Toast.LENGTH_SHORT).show() }
+            BottomTab("\u25CE", "Updates", false, Modifier.weight(1f)) { onUpdates() }
             BottomTab("\uD83D\uDCE1", "Bluetooth", false, Modifier.weight(1f)) { onBluetooth() }
             BottomTab("\uD83D\uDCDE", "Calls", false, Modifier.weight(1f)) { Toast.makeText(context, "Calls are coming soon.", Toast.LENGTH_SHORT).show() }
         }
@@ -1076,6 +1090,7 @@ private fun AccountScreen(auth: FirebaseAuth, user: FirebaseUser, me: Me, onProf
                             mine.documents.map { convoFrom(it) }.filter { it.group }.forEach { leaveGroup(it, me.uid).await() }
                             if (me.pin.isNotEmpty()) db().collection("pins").document(me.pin).delete().await()
                             db().collection("usernames").document(me.username).delete().await()
+                            runCatching { db().collection("users").document(me.uid).collection("private").document("info").delete().await() }
                             db().collection("users").document(me.uid).delete().await()
                         }
                         user.delete().await(); Crypto.deleteKey(me.uid); onSignedOut()
