@@ -1876,4 +1876,185 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
         }
 
         viewingPhoto?.let { bytes -> PhotoViewer(bytes) { viewingPhoto = null } }
-        if (status.isNotEmpty()) Text(status, color = Red, fontSize = 13.sp, modif
+        if (status.isNotEmpty()) Text(status, color = Red, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+
+        AnimatedVisibility(visible = editingMsg != null) {
+            Row(Modifier.fillMaxWidth().background(Segment).padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("Editing message", color = Yellow, fontSize = 13.sp)
+                LinkButton("Cancel", Grey) { editingMsg = null; draft = "" }
+            }
+        }
+
+        AnimatedVisibility(visible = schedulePickerOpen && editingMsg == null) {
+            Row(Modifier.fillMaxWidth().background(Segment).padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Schedule:", color = Grey, fontSize = 13.sp)
+                LinkButton("15m", Yellow) { scheduleDraft(15 * 60_000L) }
+                LinkButton("1h", Yellow) { scheduleDraft(60 * 60_000L) }
+                LinkButton("3h", Yellow) { scheduleDraft(3 * 60 * 60_000L) }
+                LinkButton("Close", Grey) { schedulePickerOpen = false }
+            }
+        }
+
+        AnimatedVisibility(visible = attachOpen && editingMsg == null && !recording, enter = expandVertically(tween(180)) + fadeIn(tween(180)), exit = shrinkVertically(tween(150)) + fadeOut(tween(150))) {
+            Column(Modifier.fillMaxWidth().background(Card).padding(horizontal = 20.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Top) {
+                    CmpAttachTile("Photos", CmpGlyphKind.PHOTO) { attachOpen = false; if (!sending) { AppLock.expectReturn(); pickPhoto.launch("image/*") } }
+                    CmpAttachTile("Camera", CmpGlyphKind.CAMERA) { attachOpen = false; openCamera() }
+                    CmpAttachTile("Location", CmpGlyphKind.PIN) { attachOpen = false; sendCheckIn() }
+                    CmpEmojiTile("Document", "\uD83D\uDCC4") { attachOpen = false; if (!sending) { AppLock.expectReturn(); pickDocument.launch("*/*") } }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Top) {
+                    CmpEmojiTile("Video", "\uD83C\uDFAC") { attachOpen = false; if (!sending) { AppLock.expectReturn(); pickVideo.launch("video/*") } }
+                    CmpEmojiTile("Contact", "\uD83D\uDC64") { attachOpen = false; contactPickerOpen = true; stickersOpen = false; pollOpen = false }
+                    CmpEmojiTile("Poll", "\uD83D\uDCCA") { attachOpen = false; pollOpen = true; stickersOpen = false; contactPickerOpen = false }
+                    CmpEmojiTile("Stickers", "\uD83D\uDE0A") { attachOpen = false; stickersOpen = true; pollOpen = false; contactPickerOpen = false }
+                }
+            }
+        }
+
+        if (stickersOpen) {
+            Column(Modifier.fillMaxWidth().background(Card).padding(horizontal = 12.dp, vertical = 8.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Stickers", color = Yellow, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    LinkButton("Close", Grey) { stickersOpen = false }
+                }
+                Column(Modifier.heightIn(max = 210.dp).verticalScroll(rememberScrollState())) {
+                    STICKERS.chunked(6).forEach { rowItems ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                            rowItems.forEach { e -> Text(e, fontSize = 32.sp, modifier = Modifier.tap { sendSticker(e) }.padding(6.dp)) }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (contactPickerOpen) {
+            Column(Modifier.fillMaxWidth().background(Segment).padding(horizontal = 16.dp, vertical = 10.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Share a contact", color = Yellow, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    LinkButton("Close", Grey) { contactPickerOpen = false }
+                }
+                if (contactTargets.isEmpty()) Text("No contacts to share yet.", color = Grey, fontSize = 13.sp)
+                Column(Modifier.heightIn(max = 220.dp).verticalScroll(rememberScrollState())) {
+                    contactTargets.forEach { target ->
+                        Text(target.title(me.uid), color = Color.White, fontSize = 16.sp, modifier = Modifier.fillMaxWidth().tap { sendContactCard(target) }.padding(vertical = 8.dp))
+                    }
+                }
+            }
+        }
+
+        if (pollOpen) {
+            Column(Modifier.fillMaxWidth().background(Segment).padding(horizontal = 16.dp, vertical = 10.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("New poll", color = Yellow, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    LinkButton("Close", Grey) { pollOpen = false }
+                }
+                Group { Field(pollQuestion, { if (it.length <= 120) pollQuestion = it }, "Question") }
+                pollOptions.forEachIndexed { i, option ->
+                    Spacer(Modifier.height(6.dp))
+                    Group { Field(option, { v -> if (v.length <= 60) pollOptions[i] = v }, "Option ${i + 1}") }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (pollOptions.size < 4) { LinkButton("Add option", Yellow) { pollOptions.add("") }; Spacer(Modifier.width(20.dp)) }
+                    LinkButton("Send poll", Yellow) { createPoll() }
+                }
+            }
+        }
+
+        replyingTo?.let { replyTarget ->
+            Row(Modifier.fillMaxWidth().background(Segment).padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Replying to ${nameOf(replyTarget)}", color = Yellow, fontSize = 12.sp)
+                    Text(snippetOf(replyTarget), color = Grey, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                LinkButton("Cancel", Grey) { replyingTo = null }
+            }
+        }
+
+        when {
+            chat.group && !memberOfChat -> Text("You are no longer in this group.", color = Grey, fontSize = 14.sp, modifier = Modifier.padding(16.dp))
+            blocked -> Text("You blocked this user.", color = Grey, fontSize = 14.sp, modifier = Modifier.padding(16.dp))
+            else -> {
+                val plusTurn by animateFloatAsState(if (attachOpen) 45f else 0f, tween(180), label = "plusTurn")
+                val micScale by animateFloatAsState(if (recording) 1.28f else 1f, tween(160), label = "micScale")
+                val showMic = editingMsg == null && draft.isBlank()
+
+                Box(Modifier.fillMaxWidth().height(1.dp).background(Segment))
+                Column(Modifier.fillMaxWidth().background(Black)) {
+                    AnimatedVisibility(visible = recording && !recordingLocked) {
+                        Box(Modifier.fillMaxWidth().padding(end = 12.dp, top = 6.dp), contentAlignment = Alignment.CenterEnd) {
+                            val lockActive = slideDy <= -lockPx
+                            Box(Modifier.graphicsLayer { translationY = (slideDy.coerceIn(-lockPx, 0f)) * 0.25f }.size(44.dp).clip(RoundedCornerShape(22.dp)).background(if (lockActive) Yellow else Card), contentAlignment = Alignment.Center) {
+                                CmpGlyph(CmpGlyphKind.LOCK, if (lockActive) Black else Yellow, Modifier.size(20.dp))
+                            }
+                        }
+                    }
+
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 10.dp), verticalAlignment = Alignment.Bottom) {
+                        if (recording) {
+                            CmpRecordingStrip(recordMillis, levels, slideDx, slideDy, slideDx <= -cancelPx, recordingLocked, { cancelRecording() }, { stopAndSendRecording() }, Modifier.weight(1f).height(52.dp))
+                        } else {
+                            Row(Modifier.weight(1f).heightIn(min = 52.dp).clip(RoundedCornerShape(26.dp)).background(Segment).padding(start = 6.dp, end = 12.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                if (editingMsg == null) {
+                                    Box(Modifier.size(40.dp).clip(CircleShape).background(if (attachOpen) Yellow.copy(alpha = 0.18f) else Card).tap { if (!sending) { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); attachOpen = !attachOpen } }, contentAlignment = Alignment.Center) {
+                                        CmpGlyph(CmpGlyphKind.PLUS, if (attachOpen) Yellow else Color.White, Modifier.size(20.dp).graphicsLayer { rotationZ = plusTurn })
+                                    }
+                                    Spacer(Modifier.width(10.dp))
+                                }
+                                Box(Modifier.weight(1f).padding(vertical = 4.dp), contentAlignment = Alignment.CenterStart) {
+                                    if (draft.isEmpty()) Text("Message", color = Grey.copy(alpha = 0.8f), fontSize = 18.sp)
+                                    BasicTextField(
+                                        value = draft,
+                                        onValueChange = { next ->
+                                            draft = next
+                                            if (editingMsg == null) {
+                                                val now = System.currentTimeMillis()
+                                                if (next.isNotBlank() && now - lastTypingPing > 3_000L) { lastTypingPing = now; setTyping(chat.id, me.uid, true) }
+                                                else if (next.isBlank() && lastTypingPing != 0L) { lastTypingPing = 0L; setTyping(chat.id, me.uid, false) }
+                                            }
+                                        },
+                                        textStyle = TextStyle(color = Color.White, fontSize = 18.sp), cursorBrush = SolidColor(Yellow), maxLines = 5, modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                                if (editingMsg == null && draft.isNotBlank()) {
+                                    Spacer(Modifier.width(8.dp))
+                                    Box(Modifier.size(36.dp).clip(CircleShape).tap { schedulePickerOpen = !schedulePickerOpen }, contentAlignment = Alignment.Center) {
+                                        Text("⏱", color = Yellow, fontSize = 18.sp)
+                                    }
+                                }
+                            }
+                        }
+
+                        Spacer(Modifier.width(8.dp))
+
+                        if (showMic && !recordingLocked) {
+                            Box(
+                                Modifier.size(52.dp).graphicsLayer { scaleX = micScale; scaleY = micScale }.clip(CircleShape).background(if (recording) Red else Yellow)
+                                    .pointerInput(Unit) {
+                                        awaitEachGesture {
+                                            val down = awaitFirstDown(requireUnconsumed = false)
+                                            if (!onMicDown()) { waitForUpOrCancellation(); return@awaitEachGesture }
+                                            val downTime = System.currentTimeMillis(); var dx = 0f; var dy = 0f
+                                            while (true) {
+                                                val event = awaitPointerEvent()
+                                                val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull() ?: break
+                                                if (!change.pressed) break
+                                                dx += change.position.x - change.previousPosition.x; dy += change.position.y - change.previousPosition.y
+                                                slideDx = dx; slideDy = dy; change.consume()
+                                            }
+                                            onMicRelease(System.currentTimeMillis() - downTime, dx, dy)
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) { CmpGlyph(CmpGlyphKind.VOICE, if (recording) Color.White else Black, Modifier.size(30.dp)) }
+                        } else if (!recordingLocked) {
+                            Box(Modifier.size(52.dp).clip(CircleShape).background(Yellow).tap { send() }, contentAlignment = Alignment.Center) {
+                                Text(if (sending) "…" else "↑", color = Black, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
