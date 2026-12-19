@@ -178,6 +178,8 @@ class MessageWatcher : Service() {
             "photo" -> "Photo"
             "audio" -> "Voice note"
             "location" -> "Check-in location"
+            "document" -> "Document"
+            "poll" -> "Poll"
             else -> String(plain, Charsets.UTF_8).replace('\n', ' ')
         }
         if (!chat.group) return text
