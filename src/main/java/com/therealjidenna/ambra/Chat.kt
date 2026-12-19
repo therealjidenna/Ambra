@@ -318,7 +318,7 @@ private fun shrinkPhoto(bytes: ByteArray): ByteArray? {
 // Public keys stay in memory so only the first message to someone needs lookups.
 private val keyCache = java.util.concurrent.ConcurrentHashMap<String, String>()
 
-private suspend fun publicKeysFor(uids: List<String>): Map<String, String> = withTimeout(20_000) {
+suspend fun publicKeysFor(uids: List<String>): Map<String, String> = withTimeout(20_000) {
     val wanted = uids.distinct()
     val missing = wanted.filter { keyCache[it] == null }
     if (missing.isNotEmpty()) {
