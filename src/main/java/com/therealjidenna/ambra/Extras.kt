@@ -105,6 +105,18 @@ object ChatPrefs {
     fun setArchived(context: Context, uid: String, chatId: String, on: Boolean) =
         change(context, uid, "archived", chatId, on)
 
+    fun favorites(context: Context, uid: String): Set<String> = read(context, uid, "favorites")
+    fun setFavorite(context: Context, uid: String, chatId: String, on: Boolean) =
+        change(context, uid, "favorites", chatId, on)
+
+    /** Chat wallpaper choice, 0 = default black. Kept on this phone. */
+    fun wallpaper(context: Context, uid: String, chatId: String): Int =
+        prefs(context, uid).getInt("wallpaper_$chatId", 0)
+
+    fun setWallpaper(context: Context, uid: String, chatId: String, index: Int) {
+        prefs(context, uid).edit().putInt("wallpaper_$chatId", index).apply()
+    }
+
     fun isMuted(context: Context, uid: String, chatId: String): Boolean {
         val until = prefs(context, uid).getLong("mute_$chatId", 0L)
         return until == Long.MAX_VALUE || until > System.currentTimeMillis()
@@ -345,6 +357,7 @@ fun SettingsScreen(
     var lockOn by remember { mutableStateOf(AppLock.isEnabled(context)) }
     var lockTimeout by remember { mutableStateOf(AppLock.timeout(context)) }
     var note by remember { mutableStateOf("") }
+    var helpOpen by remember { mutableStateOf(false) }
 
     Column(
         Modifier
@@ -453,10 +466,56 @@ fun SettingsScreen(
             Text(note, color = Yellow, fontSize = 13.sp)
         }
 
+        SectionLabel("ACCESSIBILITY AND LANGUAGE")
+        LinkButton("Accessibility (text size, display and more)", Yellow) {
+            runCatching { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+        }
+        Spacer(Modifier.height(6.dp))
+        LinkButton("App language", Yellow) {
+            runCatching {
+                if (Build.VERSION.SDK_INT >= 33) {
+                    context.startActivity(
+                        Intent(Settings.ACTION_APP_LOCALE_SETTINGS)
+                            .setData(android.net.Uri.fromParts("package", context.packageName, null))
+                    )
+                } else {
+                    context.startActivity(Intent(Settings.ACTION_LOCALE_SETTINGS))
+                }
+            }.onFailure {
+                Toast.makeText(context, "Open your phone's Settings and look for Language.", Toast.LENGTH_LONG).show()
+            }
+        }
+
         SectionLabel("MORE")
         LinkButton("Starred messages", Yellow) { onStarred() }
         Spacer(Modifier.height(6.dp))
         LinkButton("Account, profile and storage", Yellow) { onAccount() }
+        Spacer(Modifier.height(6.dp))
+        LinkButton("Invite a friend", Yellow) {
+            val invite = "Join me on Ambra. Add me with my username @${me.username}" +
+                (if (me.pin.isNotEmpty()) " or my PIN ${formatPin(me.pin)}." else ".")
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, invite)
+            }
+            runCatching { context.startActivity(Intent.createChooser(send, "Invite a friend")) }
+        }
+        Spacer(Modifier.height(6.dp))
+        LinkButton(if (helpOpen) "Hide help" else "Help", Yellow) { helpOpen = !helpOpen }
+        if (helpOpen) {
+            Group {
+                Text(
+                    "Add a friend: search their username or PIN on the Chats screen.\n\n" +
+                        "Pin, mute, archive or favorite a chat: press and hold it.\n\n" +
+                        "Reply, react, forward, star, edit or unsend: press and hold a message.\n\n" +
+                        "Send a document, poll, contact or sticker: tap the + next to the message box.\n\n" +
+                        "No internet: use the Bluetooth tab to chat with people nearby.",
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    modifier = Modifier.padding(12.dp)
+                )
+            }
+        }
         if (isAdmin) {
             Spacer(Modifier.height(6.dp))
             LinkButton("Admin panel", Yellow) { onAdmin() }
