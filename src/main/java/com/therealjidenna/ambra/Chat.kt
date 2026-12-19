@@ -86,6 +86,9 @@ import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -312,16 +315,31 @@ private fun shrinkPhoto(bytes: ByteArray): ByteArray? {
     return out.toByteArray()
 }
 
+// Public keys stay in memory so only the first message to someone needs lookups.
+private val keyCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+
 private suspend fun publicKeysFor(uids: List<String>): Map<String, String> = withTimeout(20_000) {
-    val result = mutableMapOf<String, String>()
-    for (uid in uids.distinct()) {
-        val doc = db().collection("users").document(uid).get().await()
-        val username = doc.getString("username").orEmpty()
-        if (username.isNotEmpty()) {
-            val keyDoc = db().collection("usernames").document(username).get().await()
-            val key = keyDoc.getString("publicKey")
-            if (!key.isNullOrBlank()) result[uid] = key
+    val wanted = uids.distinct()
+    val missing = wanted.filter { keyCache[it] == null }
+    if (missing.isNotEmpty()) {
+        coroutineScope {
+            missing.map { uid ->
+                async {
+                    val doc = db().collection("users").document(uid).get().await()
+                    val username = doc.getString("username").orEmpty()
+                    if (username.isNotEmpty()) {
+                        val keyDoc = db().collection("usernames").document(username).get().await()
+                        val key = keyDoc.getString("publicKey")
+                        if (!key.isNullOrBlank()) keyCache[uid] = key
+                    }
+                }
+            }.awaitAll()
         }
+    }
+    val result = mutableMapOf<String, String>()
+    for (uid in wanted) {
+        val key = keyCache[uid]
+        if (key != null) result[uid] = key
     }
     result
 }
@@ -707,12 +725,9 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
         val batch = db().batch()
         batch.set(chatRef, chatData, SetOptions.merge())
         batch.set(msgRef, msgPayload)
-        try {
-            withTimeout(20_000) { batch.commit().await() }
-        } catch (_: TimeoutCancellationException) {
-            status = "No connection. Your message will send when you're back online."
-            return true
-        }
+        // Don't wait for the server: Firestore shows the message at once and syncs it
+        // when the connection allows, even offline.
+        batch.commit().addOnFailureListener { status = "Could not send. ${it.localizedMessage}" }
 
         if (storageMode == StorageMode.PHONE) {
             LocalStore.save(context, me.uid, chat.id, StoredMessage(msgRef.id, me.uid, nowMillis, kind, payloadBytes, expMillis, replyId))
@@ -1137,8 +1152,16 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                         localMessages = localMessages.map { if (it.id == targetEdit.id) Message(it.id, it.from, "text", text, null, null, true, it.reactions, it.expiresAtMillis) else it }
                     }
                     editingMsg = null; draft = ""; lastTypingPing = 0L; setTyping(chat.id, me.uid, false)
-                } else if (dispatchPayload("text", text.toByteArray(Charsets.UTF_8), text.replace('\n', ' '))) {
+                } else {
+                    // Empty the box right away; put the text back only if sending fails.
                     draft = ""; schedulePickerOpen = false; lastTypingPing = 0L
+                    val sent = try {
+                        dispatchPayload("text", text.toByteArray(Charsets.UTF_8), text.replace('\n', ' '))
+                    } catch (e: Exception) {
+                        status = "Could not send. ${e.localizedMessage}"
+                        false
+                    }
+                    if (!sent && draft.isEmpty()) draft = text
                 }
             } catch (e: Exception) {
                 status = "Could not send. ${e.localizedMessage}"
