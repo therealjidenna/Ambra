@@ -31,7 +31,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -665,7 +664,7 @@ private fun ChatListScreen(
         Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 20.dp)) {
             Spacer(Modifier.height(8.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Image(painterResource(R.drawable.ambra_logo), contentDescription = "Ambra", modifier = Modifier.size(46.dp))
+                Text("Ambra", color = Color.White, fontSize = 34.sp, fontWeight = FontWeight.ExtraBold)
                 Box {
                     Text("\u22EE", color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold, modifier = Modifier.tap { menuOpen = true }.padding(horizontal = 14.dp, vertical = 6.dp))
                     DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }, containerColor = Card) {
