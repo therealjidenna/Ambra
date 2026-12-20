@@ -70,6 +70,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
@@ -549,7 +550,7 @@ private fun CmpRecordingStrip(
         modifier = modifier.clip(RoundedCornerShape(26.dp)).background(Segment).padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(Modifier.size(10.dp).clip(CircleShape).background(Red))
+        Box(Modifier.size(10.dp).clip(CircleShape).background(Yellow))
         Spacer(Modifier.width(10.dp))
         Text(timer, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.width(12.dp))
@@ -661,6 +662,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
     var slideDy by remember { mutableStateOf(0f) }
     val levels = remember { mutableStateListOf<Float>() }
     val haptic = LocalHapticFeedback.current
+    val focusManager = LocalFocusManager.current
     val density = LocalDensity.current
     val cancelPx = with(density) { 90.dp.toPx() }
     val lockPx = with(density) { 68.dp.toPx() }
@@ -907,6 +909,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
     fun cancelRecording() {
         if (!recording) return
         recording = false; recordingLocked = false
+        focusManager.clearFocus()
         val mr = recorder; val file = recordFile
         recorder = null; recordFile = null
         runCatching { mr?.stop(); mr?.release() }
@@ -916,6 +919,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
     fun stopAndSendRecording() {
         if (!recording) return
         recording = false; recordingLocked = false
+        focusManager.clearFocus()
         val mr = recorder; val file = recordFile
         recorder = null; recordFile = null
         runCatching { mr?.stop(); mr?.release() }
@@ -2007,10 +2011,8 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                     }
 
                     Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 10.dp), verticalAlignment = Alignment.Bottom) {
-                        if (recording) {
-                            CmpRecordingStrip(recordMillis, levels, slideDx, slideDy, slideDx <= -cancelPx, recordingLocked, { cancelRecording() }, { stopAndSendRecording() }, Modifier.weight(1f).height(52.dp))
-                        } else {
-                            Row(Modifier.weight(1f).heightIn(min = 52.dp).clip(RoundedCornerShape(26.dp)).background(Segment).padding(start = 6.dp, end = 12.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f)) {
+                            Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).graphicsLayer { alpha = if (recording) 0f else 1f }.clip(RoundedCornerShape(26.dp)).background(Segment).padding(start = 6.dp, end = 12.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                                 if (editingMsg == null) {
                                     Box(Modifier.size(40.dp).clip(CircleShape).background(if (attachOpen) Yellow.copy(alpha = 0.18f) else Card).tap { if (!sending) { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); attachOpen = !attachOpen } }, contentAlignment = Alignment.Center) {
                                         CmpGlyph(CmpGlyphKind.PLUS, if (attachOpen) Yellow else Color.White, Modifier.size(20.dp).graphicsLayer { rotationZ = plusTurn })
@@ -2039,13 +2041,16 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                                     }
                                 }
                             }
+                            if (recording) {
+                                CmpRecordingStrip(recordMillis, levels, slideDx, slideDy, slideDx <= -cancelPx, recordingLocked, { cancelRecording() }, { stopAndSendRecording() }, Modifier.fillMaxWidth().height(52.dp).pointerInput(Unit) {})
+                            }
                         }
 
                         Spacer(Modifier.width(8.dp))
 
                         if (showMic && !recordingLocked) {
                             Box(
-                                Modifier.size(52.dp).graphicsLayer { scaleX = micScale; scaleY = micScale }.clip(CircleShape).background(if (recording) Red else Yellow)
+                                Modifier.size(52.dp).graphicsLayer { scaleX = micScale; scaleY = micScale }.clip(CircleShape).background(Yellow)
                                     .pointerInput(Unit) {
                                         awaitEachGesture {
                                             val down = awaitFirstDown(requireUnconsumed = false)
@@ -2062,7 +2067,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                                         }
                                     },
                                 contentAlignment = Alignment.Center
-                            ) { CmpGlyph(CmpGlyphKind.VOICE, if (recording) Color.White else Black, Modifier.size(30.dp)) }
+                            ) { CmpGlyph(CmpGlyphKind.VOICE, Black, Modifier.size(30.dp)) }
                         } else if (!recordingLocked) {
                             Box(Modifier.size(52.dp).clip(CircleShape).background(Yellow).tap { send() }, contentAlignment = Alignment.Center) {
                                 Text(if (sending) "…" else "↑", color = Black, fontSize = 20.sp, fontWeight = FontWeight.Bold)
