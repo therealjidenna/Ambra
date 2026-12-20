@@ -362,6 +362,9 @@ private fun shrinkPhoto(bytes: ByteArray): ByteArray? {
     return out.toByteArray()
 }
 
+// Decrypted messages stay in memory per chat, so reopening a chat does not decrypt everything again.
+private val chatCaches = java.util.concurrent.ConcurrentHashMap<String, MutableMap<String, Pair<String, Message>>>()
+
 // Public keys stay in memory so only the first message to someone needs lookups.
 private val keyCache = java.util.concurrent.ConcurrentHashMap<String, String>()
 
@@ -666,7 +669,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
     var sharedNotes by remember { mutableStateOf(listOf<SharedNote>()) }
     var noteDraft by remember { mutableStateOf("") }
 
-    val cache = remember { mutableMapOf<String, Pair<String, Message>>() }
+    val cache = remember(start.id) { chatCaches.getOrPut(start.id) { java.util.concurrent.ConcurrentHashMap<String, Pair<String, Message>>() } }
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     val isAdmin = chat.group && chat.admin == me.uid
@@ -1123,13 +1126,11 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
     }
 
     DisposableEffect(chat.id, me.uid, chatReady) {
-        val msgSub = if (chatReady) {
-            db().collection("chats").document(chat.id).collection("messages").orderBy("at")
-                .addSnapshotListener { snap, problem ->
-                    if (problem != null) status = "Could not load messages. Check your database rules."
-                    else if (snap != null) documents = snap.documents
-                }
-        } else null
+        val msgSub = db().collection("chats").document(chat.id).collection("messages").orderBy("at")
+            .addSnapshotListener { snap, problem ->
+                if (problem != null) { if (chatReady) status = "Could not load messages. Check your database rules." }
+                else if (snap != null) documents = snap.documents
+            }
         val notesSub = if (chatReady) {
             db().collection("chats").document(chat.id).collection("notes").addSnapshotListener { snap, _ ->
                 if (snap != null) sharedNotes = snap.documents.mapNotNull { d ->
@@ -1142,7 +1143,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
             db().collection("users").document(me.uid).collection("blocked").document(otherUid)
                 .addSnapshotListener { snap, _ -> blocked = snap?.exists() == true }
         } else null
-        onDispose { msgSub?.remove(); notesSub?.remove(); blockSub?.remove() }
+        onDispose { msgSub.remove(); notesSub?.remove(); blockSub?.remove() }
     }
 
     DisposableEffect(chat.id, me.uid) {
@@ -1809,7 +1810,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
             items(shownMessages, key = { it.id }) { msg ->
                 val mine = msg.from == me.uid
                 val senderName = if (chat.group && !mine) chat.names[msg.from] ?: chat.usernames[msg.from] ?: "Member" else ""
-                var entered by remember(msg.id) { mutableStateOf(false) }
+                var entered by remember(msg.id) { mutableStateOf(!firstScrollDone) }
                 LaunchedEffect(msg.id) { entered = true }
 
                 AnimatedVisibility(
