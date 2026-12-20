@@ -365,6 +365,10 @@ private fun shrinkPhoto(bytes: ByteArray): ByteArray? {
 // Public keys stay in memory so only the first message to someone needs lookups.
 private val keyCache = java.util.concurrent.ConcurrentHashMap<String, String>()
 
+// Always lock my own copy with the key that really lives on this phone, so I can always read what I send.
+fun withMyKey(myUid: String, keys: Map<String, String>): Map<String, String> =
+    keys + (myUid to Crypto.publicKey(myUid))
+
 suspend fun publicKeysFor(uids: List<String>): Map<String, String> = withTimeout(20_000) {
     val wanted = uids.distinct()
     val missing = wanted.filter { keyCache[it] == null }
@@ -764,7 +768,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
     suspend fun dispatchPayload(kind: String, payloadBytes: ByteArray, previewLabel: String): Boolean {
         val baseMembers = if (chat.members.isNotEmpty()) chat.members else listOfNotNull(me.uid, otherUid.takeIf { it.isNotEmpty() })
         val recipients = (baseMembers + me.uid).distinct()
-        val keys = publicKeysFor(recipients)
+        val keys = withMyKey(me.uid, publicKeysFor(recipients))
         if (recipients.any { it !in keys }) {
             status = "One of the recipients hasn't set up encryption yet."
             return false
@@ -1084,6 +1088,8 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
         }
     }
 
+    var localLoaded by remember { mutableStateOf(false) }
+
     LaunchedEffect(Unit) {
         markRead(context, start.id, me.uid)
         localMessages = withContext(Dispatchers.IO) {
@@ -1091,7 +1097,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                 if (stored.replyTo.isNotEmpty()) replyMap[stored.id] = stored.replyTo
                 atMap[stored.id] = stored.atMillis
                 when (stored.kind) {
-                    "photo" -> Message(stored.id, stored.from, "photo", if (picture(stored.data, 2) == null) "Photo could not open." else "", stored.data, picture(stored.data, 2), expiresAtMillis = stored.expiresAtMillis)
+                    "photo" -> { val pic = picture(stored.data, 2); Message(stored.id, stored.from, "photo", if (pic == null) "Photo could not open." else "", stored.data, pic, expiresAtMillis = stored.expiresAtMillis) }
                     "audio" -> Message(stored.id, stored.from, "audio", "Voice note", stored.data, null, expiresAtMillis = stored.expiresAtMillis)
                     "location" -> Message(stored.id, stored.from, "location", String(stored.data, Charsets.UTF_8), null, null, expiresAtMillis = stored.expiresAtMillis)
                     "document", "poll" -> richMessage(stored.id, stored.from, stored.kind, stored.data, stored.expiresAtMillis)
@@ -1099,6 +1105,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                 }
             }
         }
+        localLoaded = true
     }
 
     var chatReady by remember { mutableStateOf(start.updatedAtMillis > 0L) }
@@ -1147,7 +1154,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
         }
     }
 
-    LaunchedEffect(documents, storageMode) {
+    LaunchedEffect(documents, storageMode, localLoaded) {
         val now = System.currentTimeMillis()
         val presentIds = documents.map { it.id }.toSet()
         val decoded = withContext(Dispatchers.Default) {
@@ -1185,7 +1192,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                 } else when (kind) {
                     "photo" -> {
                         if (storageMode == StorageMode.PHONE) LocalStore.save(context, me.uid, chat.id, StoredMessage(doc.id, from, atMillis, "photo", plain, expMillis, replyId))
-                        Message(doc.id, from, "photo", if (picture(plain, 2) == null) "Photo could not open." else "", plain, picture(plain, 2), edited, reactions, expMillis)
+                        run { val pic = picture(plain, 2); Message(doc.id, from, "photo", if (pic == null) "Photo could not open." else "", plain, pic, edited, reactions, expMillis) }
                     }
                     "audio" -> {
                         if (storageMode == StorageMode.PHONE) LocalStore.save(context, me.uid, chat.id, StoredMessage(doc.id, from, atMillis, "audio", plain, expMillis, replyId))
@@ -1231,8 +1238,16 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
         if (decoded.isNotEmpty()) markRead(context, chat.id, me.uid)
     }
 
+    var firstScrollDone by remember { mutableStateOf(false) }
     LaunchedEffect(messages.size) {
-        if (messages.isNotEmpty()) listState.animateScrollToItem(messages.size - 1)
+        if (messages.isNotEmpty()) {
+            if (!firstScrollDone) {
+                listState.scrollToItem(messages.size - 1)
+                firstScrollDone = true
+            } else {
+                listState.animateScrollToItem(messages.size - 1)
+            }
+        }
     }
 
     fun toggleStar(msg: Message) {
@@ -1247,7 +1262,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
         val bytes = if (kind == "photo" || kind == "audio" || kind == "document") msg.mediaBytes ?: return false else msg.text.toByteArray(Charsets.UTF_8)
         val label = when (kind) { "photo" -> "Photo"; "audio" -> "Voice note"; "document" -> "Document"; "location" -> "Check-in location"; else -> msg.text.replace('\n', ' ') }
         val recipients = (target.members + me.uid).distinct()
-        val keys = publicKeysFor(recipients)
+        val keys = withMyKey(me.uid, publicKeysFor(recipients))
         if (recipients.any { it !in keys }) { forwardNote = "Someone in that chat hasn't set up encryption yet."; return false }
         val sealed = withContext(Dispatchers.Default) { Crypto.encrypt(bytes, keys) }
         val previewSealed = withContext(Dispatchers.Default) { Crypto.encrypt(label.toByteArray(Charsets.UTF_8), keys) }
@@ -1281,7 +1296,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                 if (targetEdit != null) {
                     val baseMembers = if (chat.members.isNotEmpty()) chat.members else listOfNotNull(me.uid, otherUid.takeIf { it.isNotEmpty() })
                     val recipients = (baseMembers + me.uid).distinct()
-                    val keys = publicKeysFor(recipients)
+                    val keys = withMyKey(me.uid, publicKeysFor(recipients))
                     if (recipients.any { it !in keys }) { status = "One of the recipients hasn't set up encryption yet."; sending = false; return@launch }
                     val plainBytes = text.toByteArray(Charsets.UTF_8)
                     val sealed = withContext(Dispatchers.Default) { Crypto.encrypt(plainBytes, keys) }
@@ -1450,7 +1465,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
         }
         val baseMembers = if (chat.members.isNotEmpty()) chat.members else listOfNotNull(me.uid, otherUid.takeIf { it.isNotEmpty() })
         val recipients = (baseMembers + me.uid).distinct()
-        val keys = publicKeysFor(recipients)
+        val keys = withMyKey(me.uid, publicKeysFor(recipients))
         if (recipients.all { it in keys }) {
             val sealed = withContext(Dispatchers.Default) { Crypto.encrypt(label.toByteArray(Charsets.UTF_8), keys) }
             chatRef.set(
