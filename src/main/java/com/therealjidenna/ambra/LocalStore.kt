@@ -27,21 +27,16 @@ class StoredMessage(
 )
 
 /**
- * Messages saved on this phone.
+ * Messages and startup caches saved on this phone.
  *
- * Speed: the slow phone-security-chip (RSA) step now runs only ONCE per app start, to open a
- * private master key. Every message is then locked and unlocked with that master key using plain
- * AES, which takes a tiny fraction of a millisecond. Messages saved by the older version are
- * converted automatically the first time they are loaded.
+ * Speed: the slow phone-security-chip (RSA) step runs only ONCE per app start to open a
+ * private master key. Every message is then locked and unlocked with AES-GCM.
  */
 object LocalStore {
     private const val PREFS = "ambra_storage_prefs"
     private const val AES = "AES/GCM/NoPadding"
 
-    // Master key per account, kept in memory after the first unlock.
     private val masterKeys = ConcurrentHashMap<String, SecretKeySpec>()
-
-    // Loaded messages per chat, kept in memory so reopening a chat is instant.
     private val memory = ConcurrentHashMap<String, List<StoredMessage>>()
 
     private fun memoryKey(uid: String, chatId: String) = "$uid/$chatId"
@@ -73,11 +68,164 @@ object LocalStore {
     private fun indexFile(context: Context, uid: String, chatId: String): File =
         File(chatDir(context, uid, chatId), "messages.json")
 
+    private fun meFile(context: Context, uid: String): File =
+        File(userDir(context, uid), "me.json")
+
+    private fun chatsCacheFile(context: Context, uid: String): File =
+        File(userDir(context, uid), "chats_cache.json")
+
+    private fun avatarsCacheFile(context: Context, uid: String): File =
+        File(userDir(context, uid), "avatars_cache.json")
+
     private fun b64(bytes: ByteArray): String = Base64.encodeToString(bytes, Base64.NO_WRAP)
 
     private fun unb64(text: String): ByteArray = Base64.decode(text, Base64.NO_WRAP)
 
-    /** Opens (or creates) this account's master key. Only the first call per app start is slow. */
+    @Synchronized
+    fun loadMe(context: Context, uid: String): Me? {
+        val file = meFile(context, uid)
+        if (!file.exists()) return null
+        return runCatching {
+            val obj = JSONObject(file.readText())
+            Me(
+                uid = uid,
+                username = obj.optString("username", ""),
+                name = obj.optString("name", ""),
+                bio = obj.optString("bio", ""),
+                statusNote = obj.optString("statusNote", "Available"),
+                avatarB64 = obj.optString("avatarB64", ""),
+                pin = obj.optString("pin", "")
+            )
+        }.getOrNull()?.takeIf { it.username.isNotBlank() }
+    }
+
+    @Synchronized
+    fun saveMe(context: Context, me: Me) {
+        runCatching {
+            val obj = JSONObject().apply {
+                put("username", me.username)
+                put("name", me.name)
+                put("bio", me.bio)
+                put("statusNote", me.statusNote)
+                put("avatarB64", me.avatarB64)
+                put("pin", me.pin)
+            }
+            meFile(context, me.uid).writeText(obj.toString())
+        }
+    }
+
+    @Synchronized
+    fun clearMe(context: Context, uid: String) {
+        runCatching { meFile(context, uid).delete() }
+    }
+
+    private fun jsonToStringMap(obj: JSONObject?): Map<String, String> {
+        if (obj == null) return emptyMap()
+        val out = LinkedHashMap<String, String>()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            out[k] = obj.optString(k, "")
+        }
+        return out
+    }
+
+    private fun jsonToLongMap(obj: JSONObject?): Map<String, Long> {
+        if (obj == null) return emptyMap()
+        val out = LinkedHashMap<String, Long>()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            out[k] = obj.optLong(k, 0L)
+        }
+        return out
+    }
+
+    private fun stringListFromJson(arr: JSONArray?): List<String> {
+        if (arr == null) return emptyList()
+        return List(arr.length()) { i -> arr.optString(i, "") }.filter { it.isNotEmpty() }
+    }
+
+    @Synchronized
+    fun loadChats(context: Context, uid: String): List<Convo> {
+        val file = chatsCacheFile(context, uid)
+        if (!file.exists()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(file.readText())
+            List(arr.length()) { i ->
+                val o = arr.getJSONObject(i)
+                Convo(
+                    id = o.optString("id", ""),
+                    group = o.optBoolean("group", false),
+                    groupName = o.optString("groupName", ""),
+                    admin = o.optString("admin", ""),
+                    members = stringListFromJson(o.optJSONArray("members")),
+                    names = jsonToStringMap(o.optJSONObject("names")),
+                    usernames = jsonToStringMap(o.optJSONObject("usernames")),
+                    updatedAtMillis = o.optLong("updatedAtMillis", 0L),
+                    lastSender = o.optString("lastSender", ""),
+                    lastKind = o.optString("lastKind", ""),
+                    lastIv = o.optString("lastIv", ""),
+                    lastBody = o.optString("lastBody", ""),
+                    lastKeys = jsonToStringMap(o.optJSONObject("lastKeys")),
+                    lastReadMillis = jsonToLongMap(o.optJSONObject("lastReadMillis")),
+                    typingMillis = jsonToLongMap(o.optJSONObject("typingMillis")),
+                    disappearSeconds = o.optLong("disappearSeconds", 0L),
+                    deliveredMillis = jsonToLongMap(o.optJSONObject("deliveredMillis")),
+                    seenMillis = jsonToLongMap(o.optJSONObject("seenMillis")),
+                    description = o.optString("description", "")
+                )
+            }.filter { it.id.isNotEmpty() }
+        }.getOrDefault(emptyList())
+    }
+
+    @Synchronized
+    fun saveChats(context: Context, uid: String, chats: List<Convo>) {
+        runCatching {
+            val arr = JSONArray()
+            for (c in chats) {
+                val o = JSONObject().apply {
+                    put("id", c.id)
+                    put("group", c.group)
+                    put("groupName", c.groupName)
+                    put("admin", c.admin)
+                    put("members", JSONArray(c.members))
+                    put("names", JSONObject(c.names))
+                    put("usernames", JSONObject(c.usernames))
+                    put("updatedAtMillis", c.updatedAtMillis)
+                    put("lastSender", c.lastSender)
+                    put("lastKind", c.lastKind)
+                    put("lastIv", c.lastIv)
+                    put("lastBody", c.lastBody)
+                    put("lastKeys", JSONObject(c.lastKeys))
+                    put("lastReadMillis", JSONObject(c.lastReadMillis))
+                    put("typingMillis", JSONObject(c.typingMillis))
+                    put("disappearSeconds", c.disappearSeconds)
+                    put("deliveredMillis", JSONObject(c.deliveredMillis))
+                    put("seenMillis", JSONObject(c.seenMillis))
+                    put("description", c.description)
+                }
+                arr.put(o)
+            }
+            chatsCacheFile(context, uid).writeText(arr.toString())
+        }
+    }
+
+    @Synchronized
+    fun loadAvatars(context: Context, uid: String): Map<String, String> {
+        val file = avatarsCacheFile(context, uid)
+        if (!file.exists()) return emptyMap()
+        return runCatching { jsonToStringMap(JSONObject(file.readText())) }
+            .getOrDefault(emptyMap())
+    }
+
+    @Synchronized
+    fun saveAvatars(context: Context, uid: String, avatars: Map<String, String>) {
+        runCatching {
+            avatarsCacheFile(context, uid).writeText(JSONObject(avatars).toString())
+        }
+    }
+
     @Synchronized
     private fun masterKey(context: Context, uid: String): SecretKeySpec {
         masterKeys[uid]?.let { return it }
@@ -162,7 +310,6 @@ object LocalStore {
                     keptJson.put(obj)
                     out.add(StoredMessage(id, from, at, kind, plain, exp, obj.optString("reply", "")))
                 } else {
-                    // Older message: unlock once the slow way, then convert it so it is fast from now on.
                     val plain = Crypto.decrypt(uid, iv, bytes, obj.getString("key")) ?: continue
                     val sealed = aesEncrypt(master, plain)
                     bodyFile.writeBytes(sealed.second)
@@ -220,7 +367,6 @@ object LocalStore {
         nextArray.put(entry)
         index.writeText(nextArray.toString())
 
-        // Keep the in-memory copy in step so the next open is instant.
         val key = memoryKey(uid, chatId)
         memory[key]?.let { current ->
             memory[key] = (current.filter { it.id != message.id } + message).sortedBy { it.atMillis }
@@ -247,8 +393,22 @@ object LocalStore {
     }
 
     @Synchronized
+    fun clearChat(context: Context, uid: String, chatId: String) {
+        runCatching { chatDir(context, uid, chatId).deleteRecursively() }
+        memory.remove(memoryKey(uid, chatId))
+    }
+
+    @Synchronized
     fun clearAll(context: Context, uid: String) {
-        File(File(context.filesDir, "ambra_local"), uid).deleteRecursively()
+        val dir = File(context.filesDir, "ambra_local")
+        val user = File(dir, uid)
+        if (user.exists()) {
+            user.listFiles()?.forEach { child ->
+                if (child.name != "me.json" && child.name != "chats_cache.json" && child.name != "avatars_cache.json") {
+                    child.deleteRecursively()
+                }
+            }
+        }
         masterKeys.remove(uid)
         memory.keys.removeAll { it.startsWith("$uid/") }
     }
