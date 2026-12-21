@@ -31,6 +31,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -39,6 +40,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.fragment.app.FragmentActivity
 import com.google.android.gms.tasks.Task
 import com.google.firebase.auth.EmailAuthProvider
@@ -167,14 +169,29 @@ private fun encodeAvatarBitmap(rawBytes: ByteArray): String? {
 }
 
 @Composable
-private fun AvatarBadge(label: String, avatarB64: String, sizeDp: Int = 42) {
+private fun AvatarBadge(label: String, avatarB64: String, sizeDp: Int = 42, zoomable: Boolean = false) {
     val bmp = remember(avatarB64) { decodeAvatarBitmap(avatarB64) }
     val initial = label.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "?"
+    var viewing by remember { mutableStateOf(false) }
     if (bmp != null) {
-        Image(bitmap = bmp.asImageBitmap(), contentDescription = "Avatar", contentScale = ContentScale.Crop, modifier = Modifier.size(sizeDp.dp).clip(CircleShape))
+        Image(
+            bitmap = bmp.asImageBitmap(), contentDescription = "Avatar", contentScale = ContentScale.Crop,
+            modifier = Modifier.size(sizeDp.dp).clip(CircleShape).then(if (zoomable) Modifier.tap { viewing = true } else Modifier)
+        )
     } else {
         Box(Modifier.size(sizeDp.dp).clip(CircleShape).background(Segment), contentAlignment = Alignment.Center) {
             Text(initial, color = Yellow, fontSize = (sizeDp * 0.42f).sp, fontWeight = FontWeight.Bold)
+        }
+    }
+    if (viewing && bmp != null) {
+        Dialog(onDismissRequest = { viewing = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            Box(Modifier.fillMaxSize().background(Black).tap { viewing = false }, contentAlignment = Alignment.Center) {
+                Image(bitmap = bmp.asImageBitmap(), contentDescription = "Photo", contentScale = ContentScale.Fit, modifier = Modifier.fillMaxWidth().aspectRatio(1f))
+                Row(Modifier.align(Alignment.TopStart).fillMaxWidth().statusBarsPadding().padding(horizontal = 20.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(label, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    LinkButton("Close", Yellow) { viewing = false }
+                }
+            }
         }
     }
 }
@@ -525,6 +542,7 @@ private fun ChatListScreen(
     var messageHits by remember { mutableStateOf(listOf<MessageHit>()) }
     var foundPerson by remember { mutableStateOf<Person?>(null) }
     var filter by remember { mutableStateOf("All") }
+    val searchFocus = remember { FocusRequester() }
 
     val pinned = remember(prefsTick, me.uid) { ChatPrefs.pinned(context, me.uid) }
     val archived = remember(prefsTick, me.uid) { ChatPrefs.archived(context, me.uid) }
@@ -660,6 +678,18 @@ private fun ChatListScreen(
         }
     }
 
+    val fabActions = listOf(
+        FabAction("\uD83D\uDCAC", "New chat") { searchFocus.requestFocus() },
+        FabAction("\uD83D\uDC65", "New group") { onNewGroup() },
+        FabAction("\uD83D\uDCE2", "New broadcast") { onBroadcast() },
+        FabAction("\u2605", "Starred messages") { onStarred() },
+        FabAction("\uD83D\uDCC2", if (showArchived) "Back to chats" else "Archived chats") { showArchived = !showArchived; actionChat = null },
+        FabAction("\u25CE", "Updates") { onUpdates() },
+        FabAction("\uD83D\uDCE1", "Bluetooth chat") { onBluetooth() },
+        FabAction("\u2699", "Settings") { onSettings() }
+    )
+
+    Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 20.dp)) {
             Spacer(Modifier.height(8.dp))
@@ -676,7 +706,7 @@ private fun ChatListScreen(
                 }
             }
             Spacer(Modifier.height(14.dp))
-            SearchField(chatSearch, { chatSearch = it })
+            SearchField(chatSearch, { chatSearch = it }, focusRequester = searchFocus)
             Spacer(Modifier.height(10.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("All", "Unread", "Favorites", "Groups").forEach { label ->
@@ -712,7 +742,7 @@ private fun ChatListScreen(
             if (visibleChats.isEmpty() && messageHits.isEmpty()) {
                 Text(if (query.isNotEmpty()) "Nothing found." else if (showArchived) "No archived chats." else if (filter != "All") "No $filter chats." else "No chats yet.", color = Grey, fontSize = 17.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 40.dp))
             } else {
-                LazyColumn(Modifier.weight(1f)) {
+                LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 84.dp)) {
                     items(visibleChats, key = { it.id }) { chat ->
                         val lastRead = chat.lastReadMillis[me.uid] ?: 0L
                         val unread = chat.updatedAtMillis > lastRead && chat.lastSender.isNotEmpty() && chat.lastSender != me.uid
@@ -802,6 +832,8 @@ private fun ChatListScreen(
             BottomTab("\uD83D\uDCDE", "Calls", false, Modifier.weight(1f)) { Toast.makeText(context, "Calls are coming soon.", Toast.LENGTH_SHORT).show() }
         }
     }
+    FabMenu(fabActions, Modifier.fillMaxSize(), bottomOffset = 88.dp)
+    }
 }
 
 @Composable
@@ -836,7 +868,7 @@ private fun ContactProfileScreen(chat: Convo, myUid: String, onBack: () -> Unit,
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Spacer(Modifier.height(12.dp)); Row(Modifier.fillMaxWidth()) { LinkButton("Back", onClick = onBack) }
-        Spacer(Modifier.height(16.dp)); AvatarBadge(name, avatar, 140)
+        Spacer(Modifier.height(16.dp)); AvatarBadge(name, avatar, 140, zoomable = true)
         Spacer(Modifier.height(16.dp)); Text(name, color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
         if (username.isNotEmpty()) Text("@$username", color = Yellow, fontSize = 16.sp)
         if (statusNote.isNotEmpty()) { Spacer(Modifier.height(6.dp)); Text(statusNote, color = Grey, fontSize = 14.sp) }
@@ -964,7 +996,7 @@ private fun AccountScreen(auth: FirebaseAuth, user: FirebaseUser, me: Me, onProf
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
         Spacer(Modifier.height(12.dp)); LinkButton("Back", onClick = onBack); Title("Account & Profile"); Spacer(Modifier.height(10.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            AvatarBadge(me.name, avatarB64, 56); Spacer(Modifier.width(14.dp))
+            AvatarBadge(me.name, avatarB64, 56, zoomable = true); Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
                 Text(me.name, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                 Text("@${me.username}  •  $draftStatus", color = Yellow, fontSize = 13.sp)
