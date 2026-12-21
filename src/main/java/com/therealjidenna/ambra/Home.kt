@@ -52,6 +52,9 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.SetOptions
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -153,7 +156,6 @@ private fun encodeAvatarBitmap(rawBytes: ByteArray): String? {
     val side = minOf(decoded.width, decoded.height)
     val cropped = Bitmap.createBitmap(decoded, ((decoded.width - side) / 2).coerceAtLeast(0), ((decoded.height - side) / 2).coerceAtLeast(0), side, side)
     if (decoded !== cropped) decoded.recycle()
-    // Small square copy used in chat lists. The full photo is saved separately.
     for (target in intArrayOf(400, 320, 256)) {
         val targetSide = minOf(side, target)
         val scaled = if (side > targetSide) Bitmap.createScaledBitmap(cropped, targetSide, targetSide, true) else cropped
@@ -175,7 +177,6 @@ private fun encodeAvatarBitmap(rawBytes: ByteArray): String? {
     return null
 }
 
-/** The big copy: whole picture (no cropping), up to 1600px on the long side, near-original quality. */
 private fun encodeFullPhoto(rawBytes: ByteArray): String? {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
@@ -400,11 +401,9 @@ private suspend fun claim(user: FirebaseUser, username: String): Me {
 
 private suspend fun ensurePin(uid: String, name: String, username: String, publicKey: String): String {
     val profile = db().collection("users").document(uid)
-    // The PIN lives in a private document only you can read, not in your public profile.
     val secret = profile.collection("private").document("info")
     val saved = withTimeout(20_000) { secret.get().await() }.getString("pin")
     if (!saved.isNullOrEmpty()) return saved
-    // Older accounts kept the PIN in the public profile: move it across.
     val old = withTimeout(20_000) { profile.get().await() }.getString("pin")
     if (!old.isNullOrEmpty()) {
         runCatching {
@@ -434,6 +433,7 @@ private suspend fun ensurePin(uid: String, name: String, username: String, publi
 
 @Composable
 private fun UsernameScreen(auth: FirebaseAuth, user: FirebaseUser, onSignedOut: () -> Unit, onClaimed: (Me) -> Unit) {
+    val context = LocalContext.current
     var username by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
@@ -451,7 +451,11 @@ private fun UsernameScreen(auth: FirebaseAuth, user: FirebaseUser, onSignedOut: 
             if (!wanted.matches(usernameRule)) { error = "Username: 3 to 20 lowercase letters, numbers or _."; return@PrimaryButton }
             error = ""; busy = true
             scope.launch {
-                try { onClaimed(claim(user, wanted)) }
+                try {
+                    val claimedMe = claim(user, wanted)
+                    withContext(Dispatchers.IO) { LocalStore.saveMe(context, claimedMe) }
+                    onClaimed(claimedMe)
+                }
                 catch (e: UsernameTaken) { error = e.message ?: "That username is taken."; busy = false }
                 catch (e: Exception) { error = "Could not save username. ${e.localizedMessage}"; busy = false }
             }
@@ -494,9 +498,10 @@ fun HomeScreen(auth: FirebaseAuth, user: FirebaseUser, onSignedOut: () -> Unit) 
     val context = LocalContext.current
     LaunchedEffect(Unit) { ThemeStore.load(context) }
 
-    var me by remember { mutableStateOf<Me?>(null) }
-    var needsName by remember { mutableStateOf(false) }
-    var needsStoragePick by remember { mutableStateOf(false) }
+    var me by remember(user.uid) { mutableStateOf<Me?>(null) }
+    var cacheChecked by remember(user.uid) { mutableStateOf(false) }
+    var needsName by remember(user.uid) { mutableStateOf(false) }
+    var needsStoragePick by remember(user.uid) { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     var attempt by remember { mutableStateOf(0) }
     var open by remember { mutableStateOf<Convo?>(null) }
@@ -517,24 +522,68 @@ fun HomeScreen(auth: FirebaseAuth, user: FirebaseUser, onSignedOut: () -> Unit) 
         Me(user.uid, handle, user.displayName.orEmpty().ifBlank { handle })
     }
 
+    LaunchedEffect(user.uid) {
+        val cached = withContext(Dispatchers.IO) { LocalStore.loadMe(context, user.uid) }
+        if (cached != null && me == null) {
+            me = cached
+            needsStoragePick = !LocalStore.hasPickedMode(context, user.uid)
+        }
+        cacheChecked = true
+    }
+
     LaunchedEffect(user.uid, attempt) {
         error = ""
         try {
             val profile = withTimeout(20_000) { db().collection("users").document(user.uid).get().await() }
-            val saved = profile.getString("username")
-            if (saved != null) {
-                me = claim(user, saved)
-                needsStoragePick = !LocalStore.hasPickedMode(context, user.uid)
-            } else needsName = true
-        } catch (_: UsernameTaken) { needsName = true }
-        catch (e: Exception) { error = "Could not connect. ${e.localizedMessage}" }
+            val saved = profile.getString("username").orEmpty()
+            if (saved.isBlank()) {
+                if (me == null) needsName = true
+                return@LaunchedEffect
+            }
+            val docName = profile.getString("name").orEmpty().ifBlank {
+                user.displayName.orEmpty().ifBlank { saved }
+            }
+            val existingPin = me?.pin.orEmpty()
+            val hydrated = Me(
+                uid = user.uid,
+                username = saved,
+                name = docName,
+                bio = profile.getString("bio").orEmpty(),
+                statusNote = profile.getString("statusNote").orEmpty().ifBlank { "Available" },
+                avatarB64 = profile.getString("avatarB64").orEmpty(),
+                pin = existingPin
+            )
+            me = hydrated
+            needsName = false
+            needsStoragePick = !LocalStore.hasPickedMode(context, user.uid)
+            withContext(Dispatchers.IO) { LocalStore.saveMe(context, hydrated) }
+
+            if (existingPin.isBlank()) {
+                runCatching {
+                    val secretPin = db().collection("users").document(user.uid)
+                        .collection("private").document("info").get().await()
+                        .getString("pin").orEmpty()
+                    if (secretPin.isNotBlank()) {
+                        val withPin = hydrated.copy(pin = secretPin)
+                        me = withPin
+                        withContext(Dispatchers.IO) { LocalStore.saveMe(context, withPin) }
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            if (me == null && cacheChecked) error = "Could not connect. ${e.localizedMessage}"
+        }
     }
 
     val current = me
     val openChat = open
     when {
         showBluetooth -> { BackHandler { BluetoothMesh.disconnect(); showBluetooth = false }; BluetoothScreen(current ?: fallbackMe) { showBluetooth = false } }
-        current == null && needsName -> UsernameScreen(auth, user, onSignedOut) { me = it; needsName = false; needsStoragePick = !LocalStore.hasPickedMode(context, user.uid) }
+        current == null && needsName -> UsernameScreen(auth, user, onSignedOut) { claimed ->
+            me = claimed
+            needsName = false
+            needsStoragePick = !LocalStore.hasPickedMode(context, user.uid)
+        }
         current != null && needsStoragePick -> StoragePickerScreen(current) { needsStoragePick = false }
         current == null -> Column(Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
             if (error.isEmpty()) Text("Connecting...", color = Grey, fontSize = 17.sp)
@@ -550,7 +599,7 @@ fun HomeScreen(auth: FirebaseAuth, user: FirebaseUser, onSignedOut: () -> Unit) 
         showUpdates -> { BackHandler { showUpdates = false }; UpdatesScreen(current) { showUpdates = false } }
         showBroadcast -> { BackHandler { showBroadcast = false }; BroadcastScreen(current) { showBroadcast = false } }
         showAdmin -> { BackHandler { showAdmin = false }; AdminScreen(current) { showAdmin = false } }
-        showAccount -> { BackHandler { showAccount = false }; AccountScreen(auth, user, current, { me = it }, { showAccount = false }, onSignedOut) { showAdmin = true } }
+        showAccount -> { BackHandler { showAccount = false }; AccountScreen(auth, user, current, { updated -> me = updated; LocalStore.saveMe(context, updated) }, { showAccount = false }, onSignedOut) { showAdmin = true } }
         showStarred -> { BackHandler { showStarred = false }; StarredScreen(current, { showStarred = false }) { showStarred = false; showSettings = false; open = it } }
         showSettings -> { BackHandler { showSettings = false }; SettingsScreen(current, adminUser, { showSettings = false }, { showAccount = true }, { showStarred = true }) { showAdmin = true } }
         else -> ChatListScreen(current, { showSettings = true }, { showBluetooth = true }, { showUpdates = true }, { newGroup = true }, { showBroadcast = true }, { showStarred = true }, { profileChat = it }) { open = it }
@@ -570,13 +619,13 @@ private fun ChatListScreen(
     onProfile: (Convo) -> Unit,
     onOpen: (Convo) -> Unit
 ) {
+    val context = LocalContext.current
     var error by remember { mutableStateOf("") }
-    var chats by remember { mutableStateOf(listOf<Convo>()) }
+    var chats by remember(me.uid) { mutableStateOf(listOf<Convo>()) }
     var previews by remember { mutableStateOf(mapOf<String, String>()) }
-    var avatars by remember { mutableStateOf(mapOf<String, String>()) }
+    var avatars by remember(me.uid) { mutableStateOf(mapOf<String, String>()) }
     var suggestions by remember { mutableStateOf(listOf<Person>()) }
     val scope = rememberCoroutineScope()
-    val context = LocalContext.current
     var chatSearch by remember { mutableStateOf("") }
     var prefsTick by remember { mutableStateOf(0) }
     var actionChat by remember { mutableStateOf<String?>(null) }
@@ -587,6 +636,13 @@ private fun ChatListScreen(
     var foundPerson by remember { mutableStateOf<Person?>(null) }
     var filter by remember { mutableStateOf("All") }
     val searchFocus = remember { FocusRequester() }
+
+    LaunchedEffect(me.uid) {
+        val cachedChats = withContext(Dispatchers.IO) { LocalStore.loadChats(context, me.uid) }
+        if (cachedChats.isNotEmpty() && chats.isEmpty()) chats = cachedChats
+        val cachedAvatars = withContext(Dispatchers.IO) { LocalStore.loadAvatars(context, me.uid) }
+        if (cachedAvatars.isNotEmpty() && avatars.isEmpty()) avatars = cachedAvatars
+    }
 
     val pinned = remember(prefsTick, me.uid) { ChatPrefs.pinned(context, me.uid) }
     val archived = remember(prefsTick, me.uid) { ChatPrefs.archived(context, me.uid) }
@@ -618,10 +674,14 @@ private fun ChatListScreen(
     }
 
     fun deleteChat(chat: Convo) {
-        chats = chats.filterNot { it.id == chat.id }
+        val next = chats.filterNot { it.id == chat.id }
+        chats = next
         previews = previews - chat.id
         actionChat = null; confirmDeleteChat = null
-        LocalStore.clearAll(context, me.uid) // or per-chat if you have LocalStore.clearChat
+        scope.launch(Dispatchers.IO) {
+            LocalStore.saveChats(context, me.uid, next)
+            LocalStore.clearChat(context, me.uid, chat.id)
+        }
         scope.launch {
             runCatching {
                 if (chat.group) leaveGroup(chat, me.uid).await()
@@ -660,12 +720,18 @@ private fun ChatListScreen(
         val listener = db().collection("chats").whereArrayContains("members", me.uid)
             .addSnapshotListener { snapshot, problem ->
                 if (problem != null) error = "Could not load chats. Check your database rules."
-                else if (snapshot != null) chats = snapshot.documents.sortedByDescending { it.getTimestamp("updatedAt")?.seconds ?: Long.MAX_VALUE }.map { convoFrom(it) }
+                else if (snapshot != null) {
+                    val mapped = snapshot.documents
+                        .sortedByDescending { it.getTimestamp("updatedAt")?.seconds ?: Long.MAX_VALUE }
+                        .map { convoFrom(it) }
+                    chats = mapped
+                    scope.launch(Dispatchers.IO) { LocalStore.saveChats(context, me.uid, mapped) }
+                }
             }
         onDispose { listener.remove() }
     }
 
-    LaunchedEffect(me.uid, chats) {
+    LaunchedEffect(me.uid) {
         runCatching {
             val snap = db().collection("users").limit(25).get().await()
             val existingPeers = chats.filterNot { it.group }.map { it.other(me.uid) }.toSet()
@@ -681,15 +747,27 @@ private fun ChatListScreen(
 
     LaunchedEffect(chats, me.uid, me.avatarB64) {
         val otherUids = chats.filterNot { it.group }.map { it.other(me.uid) }.filter { it.isNotEmpty() }.distinct()
-        val loadedAvatars = mutableMapOf<String, String>()
-        if (me.avatarB64.isNotEmpty()) loadedAvatars[me.uid] = me.avatarB64
-        for (uid in otherUids) {
-            runCatching {
-                val av = db().collection("users").document(uid).get().await().getString("avatarB64").orEmpty()
-                if (av.isNotEmpty()) loadedAvatars[uid] = av
-            }
+        val merged = LinkedHashMap(avatars)
+        if (me.avatarB64.isNotEmpty()) merged[me.uid] = me.avatarB64
+        avatars = merged
+
+        val fetched = coroutineScope {
+            otherUids.map { uid ->
+                async {
+                    val av = runCatching {
+                        db().collection("users").document(uid).get().await().getString("avatarB64").orEmpty()
+                    }.getOrDefault("")
+                    uid to av
+                }
+            }.awaitAll()
         }
-        avatars = loadedAvatars
+        val updatedAvatars = LinkedHashMap(merged)
+        for ((uid, av) in fetched) {
+            if (av.isNotEmpty()) updatedAvatars[uid] = av
+        }
+        avatars = updatedAvatars
+        scope.launch(Dispatchers.IO) { LocalStore.saveAvatars(context, me.uid, updatedAvatars) }
+
         previews = withContext(Dispatchers.Default) {
             chats.associate { chat ->
                 val text = decryptPreviewText(me.uid, chat)
@@ -734,149 +812,149 @@ private fun ChatListScreen(
     )
 
     Box(Modifier.fillMaxSize()) {
-    Column(Modifier.fillMaxSize()) {
-        Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 20.dp)) {
-            Spacer(Modifier.height(8.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("Ambra", color = Color.White, fontSize = 34.sp, fontWeight = FontWeight.ExtraBold)
-                Box {
-                    Text("\u22EE", color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold, modifier = Modifier.tap { menuOpen = true }.padding(horizontal = 14.dp, vertical = 6.dp))
-                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }, containerColor = Card) {
-                        DropdownMenuItem(text = { Text("New group", color = Yellow, fontWeight = FontWeight.SemiBold) }, onClick = { menuOpen = false; onNewGroup() })
-                        DropdownMenuItem(text = { Text("New broadcast", color = Yellow, fontWeight = FontWeight.SemiBold) }, onClick = { menuOpen = false; onBroadcast() })
-                        DropdownMenuItem(text = { Text("Starred messages", color = Yellow, fontWeight = FontWeight.SemiBold) }, onClick = { menuOpen = false; onStarred() })
-                        DropdownMenuItem(text = { Text("Settings", color = Yellow, fontWeight = FontWeight.SemiBold) }, onClick = { menuOpen = false; onSettings() })
-                    }
-                }
-            }
-            Spacer(Modifier.height(14.dp))
-            SearchField(chatSearch, { chatSearch = it }, focusRequester = searchFocus)
-            Spacer(Modifier.height(10.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("All", "Unread", "Favorites", "Groups").forEach { label ->
-                    val on = filter == label
-                    Box(Modifier.clip(RoundedCornerShape(18.dp)).background(if (on) Yellow else Card).tap { filter = label; actionChat = null }.padding(horizontal = 14.dp, vertical = 7.dp)) {
-                        Text(label, color = if (on) Black else Color.White, fontSize = 14.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Medium)
-                    }
-                }
-            }
-            ErrorText(error)
-            foundPerson?.let { person ->
-                Row(Modifier.fillMaxWidth().padding(top = 10.dp).clip(RoundedCornerShape(14.dp)).background(Card).tap { openDirectWith(person) }.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) { Text(person.name, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold); Text("@${person.username}", color = Yellow, fontSize = 13.sp) }
-                    Text("Start chat", color = Yellow, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                }
-            }
-            if (suggestions.isNotEmpty() && query.isEmpty()) {
-                Spacer(Modifier.height(6.dp)); Text("People on Ambra", color = Grey, fontSize = 13.sp); Spacer(Modifier.height(8.dp))
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(suggestions, key = { it.uid }) { person ->
-                        Column(Modifier.clip(RoundedCornerShape(12.dp)).background(Card).tap { openDirectWith(person) }.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                            Text(person.name, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                            Text("@${person.username}", color = Yellow, fontSize = 12.sp)
+        Column(Modifier.fillMaxSize()) {
+            Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 20.dp)) {
+                Spacer(Modifier.height(8.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Ambra", color = Color.White, fontSize = 34.sp, fontWeight = FontWeight.ExtraBold)
+                    Box {
+                        Text("\u22EE", color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold, modifier = Modifier.tap { menuOpen = true }.padding(horizontal = 14.dp, vertical = 6.dp))
+                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }, containerColor = Card) {
+                            DropdownMenuItem(text = { Text("New group", color = Yellow, fontWeight = FontWeight.SemiBold) }, onClick = { menuOpen = false; onNewGroup() })
+                            DropdownMenuItem(text = { Text("New broadcast", color = Yellow, fontWeight = FontWeight.SemiBold) }, onClick = { menuOpen = false; onBroadcast() })
+                            DropdownMenuItem(text = { Text("Starred messages", color = Yellow, fontWeight = FontWeight.SemiBold) }, onClick = { menuOpen = false; onStarred() })
+                            DropdownMenuItem(text = { Text("Settings", color = Yellow, fontWeight = FontWeight.SemiBold) }, onClick = { menuOpen = false; onSettings() })
                         }
                     }
                 }
-            }
-            Spacer(Modifier.height(12.dp))
-            val archivedCount = chats.count { it.id in archived }
-            if (query.isEmpty() && (archivedCount > 0 || showArchived)) {
-                LinkButton(if (showArchived) "Back to chats" else "Archived ($archivedCount)", Grey) { showArchived = !showArchived; actionChat = null }
-            }
-            if (visibleChats.isEmpty() && messageHits.isEmpty()) {
-                Text(if (query.isNotEmpty()) "Nothing found." else if (showArchived) "No archived chats." else if (filter != "All") "No $filter chats." else "No chats yet.", color = Grey, fontSize = 17.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 40.dp))
-            } else {
-                LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 84.dp)) {
-                    items(visibleChats, key = { it.id }) { chat ->
-                        val lastRead = chat.lastReadMillis[me.uid] ?: 0L
-                        val unread = chat.updatedAtMillis > lastRead && chat.lastSender.isNotEmpty() && chat.lastSender != me.uid
-                        val previewText = previews[chat.id] ?: if (chat.group) "Group  •  ${chat.members.size} members" else "No messages yet"
-                        val timeText = formatPreviewTime(chat.updatedAtMillis)
-                        val peerId = if (chat.group) chat.groupName else chat.other(me.uid)
-                        val peerAvatar = if (chat.group) "" else avatars[peerId].orEmpty()
-
-                        Row(
-                            Modifier.fillMaxWidth().combinedClickable(
-                                onClick = { if (actionChat == chat.id) actionChat = null else onOpen(chat) },
-                                onLongClick = { actionChat = chat.id; muteChoiceFor = null; confirmDeleteChat = null }
-                            ).padding(vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(Modifier.tap { previewChat = chat }) { AvatarBadge(chat.title(me.uid), peerAvatar, 42) }
-                            Spacer(Modifier.width(12.dp))
-                            Column(Modifier.weight(1f)) {
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                    Text(chat.title(me.uid), color = Color.White, fontSize = 17.sp, fontWeight = if (unread) FontWeight.Bold else FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                    if (chat.id in favorites) { Spacer(Modifier.width(6.dp)); Text("★", color = Yellow, fontSize = 12.sp) }
-                                    if (chat.id in pinned) { Spacer(Modifier.width(6.dp)); Text("📌", fontSize = 12.sp) }
-                                    if (ChatPrefs.isMuted(context, me.uid, chat.id)) { Spacer(Modifier.width(6.dp)); Text("🔕", fontSize = 12.sp) }
-                                    if (timeText.isNotEmpty()) { Spacer(Modifier.width(8.dp)); Text(timeText, color = if (unread) Yellow else Grey, fontSize = 13.sp) }
-                                }
-                                Spacer(Modifier.height(3.dp))
-                                Text(previewText, color = if (unread) Color.White else Grey, fontSize = 15.sp, fontWeight = if (unread) FontWeight.Medium else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            if (unread) { Spacer(Modifier.width(10.dp)); Box(Modifier.size(9.dp).clip(CircleShape).background(Yellow)) }
+                Spacer(Modifier.height(14.dp))
+                SearchField(chatSearch, { chatSearch = it }, focusRequester = searchFocus)
+                Spacer(Modifier.height(10.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("All", "Unread", "Favorites", "Groups").forEach { label ->
+                        val on = filter == label
+                        Box(Modifier.clip(RoundedCornerShape(18.dp)).background(if (on) Yellow else Card).tap { filter = label; actionChat = null }.padding(horizontal = 14.dp, vertical = 7.dp)) {
+                            Text(label, color = if (on) Black else Color.White, fontSize = 14.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Medium)
                         }
-
-                        if (actionChat == chat.id) {
-                            val isPinned = chat.id in pinned
-                            val isArchived = chat.id in archived
-                            val isMuted = ChatPrefs.isMuted(context, me.uid, chat.id)
-                            val isFavorite = chat.id in favorites
-                            Column(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-                                    LinkButton(if (isPinned) "Unpin" else "Pin", Yellow) { ChatPrefs.setPinned(context, me.uid, chat.id, !isPinned); prefsTick++; actionChat = null }
-                                    LinkButton(if (isMuted) "Unmute" else "Mute", Yellow) { if (isMuted) { ChatPrefs.unmute(context, me.uid, chat.id); prefsTick++; actionChat = null } else muteChoiceFor = chat.id }
-                                    LinkButton(if (isArchived) "Unarchive" else "Archive", Yellow) { ChatPrefs.setArchived(context, me.uid, chat.id, !isArchived); prefsTick++; actionChat = null }
-                                    LinkButton("Delete", Red) { confirmDeleteChat = chat.id }
-                                    LinkButton("Close", Grey) { actionChat = null; muteChoiceFor = null; confirmDeleteChat = null }
-                                }
-                                Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-                                    LinkButton(if (isFavorite) "Remove favorite" else "Add to favorites", Yellow) { ChatPrefs.setFavorite(context, me.uid, chat.id, !isFavorite); prefsTick++; actionChat = null }
-                                }
-                                if (confirmDeleteChat == chat.id) {
-                                    Spacer(Modifier.height(6.dp))
-                                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        Text(if (chat.group) "Leave & remove group?" else "Delete this chat?", color = Color.White, fontSize = 13.sp)
-                                        LinkButton("Confirm", Red) { deleteChat(chat) }
-                                        LinkButton("Cancel", Grey) { confirmDeleteChat = null }
-                                    }
-                                }
-                                if (muteChoiceFor == chat.id) {
-                                    Spacer(Modifier.height(6.dp))
-                                    Row(horizontalArrangement = Arrangement.spacedBy(18.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        Text("Mute for:", color = Grey, fontSize = 13.sp)
-                                        LinkButton("8 hours", Yellow) { applyMute(chat.id, 8 * 3_600_000L) }
-                                        LinkButton("1 week", Yellow) { applyMute(chat.id, 7 * 86_400_000L) }
-                                        LinkButton("Always", Yellow) { applyMute(chat.id, Long.MAX_VALUE) }
-                                    }
-                                }
+                    }
+                }
+                ErrorText(error)
+                foundPerson?.let { person ->
+                    Row(Modifier.fillMaxWidth().padding(top = 10.dp).clip(RoundedCornerShape(14.dp)).background(Card).tap { openDirectWith(person) }.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) { Text(person.name, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold); Text("@${person.username}", color = Yellow, fontSize = 13.sp) }
+                        Text("Start chat", color = Yellow, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                if (suggestions.isNotEmpty() && query.isEmpty()) {
+                    Spacer(Modifier.height(6.dp)); Text("People on Ambra", color = Grey, fontSize = 13.sp); Spacer(Modifier.height(8.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(suggestions, key = { it.uid }) { person ->
+                            Column(Modifier.clip(RoundedCornerShape(12.dp)).background(Card).tap { openDirectWith(person) }.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                                Text(person.name, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                Text("@${person.username}", color = Yellow, fontSize = 12.sp)
                             }
                         }
-                        Line()
                     }
-                    if (messageHits.isNotEmpty()) {
-                        item { Text("Messages on this phone", color = Grey, fontSize = 13.sp, modifier = Modifier.padding(top = 14.dp, bottom = 6.dp)) }
-                        items(messageHits) { hit ->
-                            Column(Modifier.fillMaxWidth().tap { onOpen(hit.chat) }.padding(vertical = 8.dp)) {
-                                Text(hit.chat.title(me.uid), color = Yellow, fontSize = 13.sp)
-                                Text(hit.snippet, color = Color.White, fontSize = 15.sp)
+                }
+                Spacer(Modifier.height(12.dp))
+                val archivedCount = chats.count { it.id in archived }
+                if (query.isEmpty() && (archivedCount > 0 || showArchived)) {
+                    LinkButton(if (showArchived) "Back to chats" else "Archived ($archivedCount)", Grey) { showArchived = !showArchived; actionChat = null }
+                }
+                if (visibleChats.isEmpty() && messageHits.isEmpty()) {
+                    Text(if (query.isNotEmpty()) "Nothing found." else if (showArchived) "No archived chats." else if (filter != "All") "No $filter chats." else "No chats yet.", color = Grey, fontSize = 17.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 40.dp))
+                } else {
+                    LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 84.dp)) {
+                        items(visibleChats, key = { it.id }) { chat ->
+                            val lastRead = chat.lastReadMillis[me.uid] ?: 0L
+                            val unread = chat.updatedAtMillis > lastRead && chat.lastSender.isNotEmpty() && chat.lastSender != me.uid
+                            val previewText = previews[chat.id] ?: if (chat.group) "Group  •  ${chat.members.size} members" else "No messages yet"
+                            val timeText = formatPreviewTime(chat.updatedAtMillis)
+                            val peerId = if (chat.group) chat.groupName else chat.other(me.uid)
+                            val peerAvatar = if (chat.group) "" else avatars[peerId].orEmpty()
+
+                            Row(
+                                Modifier.fillMaxWidth().combinedClickable(
+                                    onClick = { if (actionChat == chat.id) actionChat = null else onOpen(chat) },
+                                    onLongClick = { actionChat = chat.id; muteChoiceFor = null; confirmDeleteChat = null }
+                                ).padding(vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(Modifier.tap { previewChat = chat }) { AvatarBadge(chat.title(me.uid), peerAvatar, 42) }
+                                Spacer(Modifier.width(12.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                        Text(chat.title(me.uid), color = Color.White, fontSize = 17.sp, fontWeight = if (unread) FontWeight.Bold else FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                        if (chat.id in favorites) { Spacer(Modifier.width(6.dp)); Text("★", color = Yellow, fontSize = 12.sp) }
+                                        if (chat.id in pinned) { Spacer(Modifier.width(6.dp)); Text("📌", fontSize = 12.sp) }
+                                        if (ChatPrefs.isMuted(context, me.uid, chat.id)) { Spacer(Modifier.width(6.dp)); Text("🔕", fontSize = 12.sp) }
+                                        if (timeText.isNotEmpty()) { Spacer(Modifier.width(8.dp)); Text(timeText, color = if (unread) Yellow else Grey, fontSize = 13.sp) }
+                                    }
+                                    Spacer(Modifier.height(3.dp))
+                                    Text(previewText, color = if (unread) Color.White else Grey, fontSize = 15.sp, fontWeight = if (unread) FontWeight.Medium else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                if (unread) { Spacer(Modifier.width(10.dp)); Box(Modifier.size(9.dp).clip(CircleShape).background(Yellow)) }
+                            }
+
+                            if (actionChat == chat.id) {
+                                val isPinned = chat.id in pinned
+                                val isArchived = chat.id in archived
+                                val isMuted = ChatPrefs.isMuted(context, me.uid, chat.id)
+                                val isFavorite = chat.id in favorites
+                                Column(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+                                        LinkButton(if (isPinned) "Unpin" else "Pin", Yellow) { ChatPrefs.setPinned(context, me.uid, chat.id, !isPinned); prefsTick++; actionChat = null }
+                                        LinkButton(if (isMuted) "Unmute" else "Mute", Yellow) { if (isMuted) { ChatPrefs.unmute(context, me.uid, chat.id); prefsTick++; actionChat = null } else muteChoiceFor = chat.id }
+                                        LinkButton(if (isArchived) "Unarchive" else "Archive", Yellow) { ChatPrefs.setArchived(context, me.uid, chat.id, !isArchived); prefsTick++; actionChat = null }
+                                        LinkButton("Delete", Red) { confirmDeleteChat = chat.id }
+                                        LinkButton("Close", Grey) { actionChat = null; muteChoiceFor = null; confirmDeleteChat = null }
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+                                        LinkButton(if (isFavorite) "Remove favorite" else "Add to favorites", Yellow) { ChatPrefs.setFavorite(context, me.uid, chat.id, !isFavorite); prefsTick++; actionChat = null }
+                                    }
+                                    if (confirmDeleteChat == chat.id) {
+                                        Spacer(Modifier.height(6.dp))
+                                        Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            Text(if (chat.group) "Leave & remove group?" else "Delete this chat?", color = Color.White, fontSize = 13.sp)
+                                            LinkButton("Confirm", Red) { deleteChat(chat) }
+                                            LinkButton("Cancel", Grey) { confirmDeleteChat = null }
+                                        }
+                                    }
+                                    if (muteChoiceFor == chat.id) {
+                                        Spacer(Modifier.height(6.dp))
+                                        Row(horizontalArrangement = Arrangement.spacedBy(18.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            Text("Mute for:", color = Grey, fontSize = 13.sp)
+                                            LinkButton("8 hours", Yellow) { applyMute(chat.id, 8 * 3_600_000L) }
+                                            LinkButton("1 week", Yellow) { applyMute(chat.id, 7 * 86_400_000L) }
+                                            LinkButton("Always", Yellow) { applyMute(chat.id, Long.MAX_VALUE) }
+                                        }
+                                    }
+                                }
                             }
                             Line()
                         }
+                        if (messageHits.isNotEmpty()) {
+                            item { Text("Messages on this phone", color = Grey, fontSize = 13.sp, modifier = Modifier.padding(top = 14.dp, bottom = 6.dp)) }
+                            items(messageHits) { hit ->
+                                Column(Modifier.fillMaxWidth().tap { onOpen(hit.chat) }.padding(vertical = 8.dp)) {
+                                    Text(hit.chat.title(me.uid), color = Yellow, fontSize = 13.sp)
+                                    Text(hit.snippet, color = Color.White, fontSize = 15.sp)
+                                }
+                                Line()
+                            }
+                        }
                     }
                 }
             }
+            Line()
+            Row(Modifier.fillMaxWidth().background(Black).padding(top = 8.dp, bottom = 6.dp)) {
+                BottomTab("\uD83D\uDCAC", "Chats", true, Modifier.weight(1f)) {}
+                BottomTab("\u25CE", "Updates", false, Modifier.weight(1f)) { onUpdates() }
+                BottomTab("\uD83D\uDCE1", "Bluetooth", false, Modifier.weight(1f)) { onBluetooth() }
+                BottomTab("\uD83D\uDCDE", "Calls", false, Modifier.weight(1f)) { Toast.makeText(context, "Calls are coming soon.", Toast.LENGTH_SHORT).show() }
+            }
         }
-        Line()
-        Row(Modifier.fillMaxWidth().background(Black).padding(top = 8.dp, bottom = 6.dp)) {
-            BottomTab("\uD83D\uDCAC", "Chats", true, Modifier.weight(1f)) {}
-            BottomTab("\u25CE", "Updates", false, Modifier.weight(1f)) { onUpdates() }
-            BottomTab("\uD83D\uDCE1", "Bluetooth", false, Modifier.weight(1f)) { onBluetooth() }
-            BottomTab("\uD83D\uDCDE", "Calls", false, Modifier.weight(1f)) { Toast.makeText(context, "Calls are coming soon.", Toast.LENGTH_SHORT).show() }
-        }
-    }
-    FabMenu(fabActions, Modifier.fillMaxSize(), bottomOffset = 88.dp)
+        FabMenu(fabActions, Modifier.fillMaxSize(), bottomOffset = 88.dp)
     }
 }
 
@@ -1203,7 +1281,7 @@ private fun AccountScreen(auth: FirebaseAuth, user: FirebaseUser, me: Me, onProf
                             runCatching { db().collection("users").document(me.uid).collection("private").document("info").delete().await() }
                             db().collection("users").document(me.uid).delete().await()
                         }
-                        user.delete().await(); Crypto.deleteKey(me.uid); onSignedOut()
+                        user.delete().await(); Crypto.deleteKey(me.uid); LocalStore.clearMe(context, me.uid); onSignedOut()
                     } catch (e: Exception) { error = friendly(e); busy = false }
                 }
             }
