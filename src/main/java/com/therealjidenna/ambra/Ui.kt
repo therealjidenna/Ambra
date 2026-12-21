@@ -1,10 +1,21 @@
 package com.therealjidenna.ambra
 
 import android.content.Context
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -15,6 +26,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -27,6 +43,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -164,7 +181,8 @@ fun SearchField(
     value: String,
     onValueChange: (String) -> Unit,
     modifier: Modifier = Modifier,
-    placeholder: String = "Search"
+    placeholder: String = "Search",
+    focusRequester: FocusRequester? = null
 ) {
     Row(
         modifier = modifier
@@ -199,7 +217,7 @@ fun SearchField(
             singleLine = true,
             textStyle = TextStyle(color = Color.White, fontSize = 16.sp),
             cursorBrush = SolidColor(Yellow),
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier),
             decorationBox = { inner ->
                 Box(contentAlignment = Alignment.CenterStart) {
                     if (value.isEmpty()) {
@@ -215,6 +233,96 @@ fun SearchField(
                 }
             }
         )
+    }
+}
+
+/** One row in the floating button's menu. */
+class FabAction(val icon: String, val label: String, val onClick: () -> Unit)
+
+/**
+ * Floating action button at the bottom-right. Tap it and it turns into an X, the background
+ * dims, and the actions slide up above it. Tap an action, the X, the dim area or Back to close.
+ * Put it on top of a screen inside a Box and give it Modifier.fillMaxSize().
+ */
+@Composable
+fun FabMenu(
+    actions: List<FabAction>,
+    modifier: Modifier = Modifier,
+    bottomOffset: Dp = 16.dp,
+    endOffset: Dp = 20.dp
+) {
+    var open by remember { mutableStateOf(false) }
+    BackHandler(enabled = open) { open = false }
+    val turn by animateFloatAsState(if (open) 45f else 0f, tween(220), label = "fabTurn")
+    val grow by animateFloatAsState(if (open) 1.08f else 1f, spring(dampingRatio = 0.55f), label = "fabGrow")
+
+    Box(modifier) {
+        AnimatedVisibility(visible = open, enter = fadeIn(tween(200)), exit = fadeOut(tween(160))) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Black.copy(alpha = 0.6f))
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { open = false }
+            )
+        }
+
+        Column(
+            Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = endOffset + 8.dp, bottom = bottomOffset + 56.dp + 14.dp),
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            actions.forEachIndexed { index, action ->
+                val delay = (actions.size - 1 - index) * 20
+                AnimatedVisibility(
+                    visible = open,
+                    enter = fadeIn(tween(160, delay)) +
+                        slideInVertically(tween(220, delay)) { it / 2 } +
+                        scaleIn(tween(220, delay), initialScale = 0.85f, transformOrigin = TransformOrigin(1f, 1f)),
+                    exit = fadeOut(tween(100)) + scaleOut(tween(120), targetScale = 0.9f, transformOrigin = TransformOrigin(1f, 1f))
+                ) {
+                    Row(
+                        Modifier.tap { open = false; action.onClick() },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            Modifier
+                                .height(40.dp)
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(Card)
+                                .padding(horizontal = 16.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(action.label, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Box(Modifier.size(40.dp).clip(CircleShape).background(Segment), contentAlignment = Alignment.Center) {
+                            Text(action.icon, color = Yellow, fontSize = 18.sp)
+                        }
+                    }
+                }
+            }
+        }
+
+        Box(
+            Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = endOffset, bottom = bottomOffset)
+                .size(56.dp)
+                .graphicsLayer { scaleX = grow; scaleY = grow }
+                .clip(CircleShape)
+                .background(Yellow)
+                .tap { open = !open },
+            contentAlignment = Alignment.Center
+        ) {
+            Canvas(Modifier.size(24.dp).graphicsLayer { rotationZ = turn }) {
+                val edge = 2.dp.toPx()
+                val stroke = 2.8.dp.toPx()
+                drawLine(Black, Offset(size.width / 2f, edge), Offset(size.width / 2f, size.height - edge), strokeWidth = stroke, cap = StrokeCap.Round)
+                drawLine(Black, Offset(edge, size.height / 2f), Offset(size.width - edge, size.height / 2f), strokeWidth = stroke, cap = StrokeCap.Round)
+            }
+        }
     }
 }
 
