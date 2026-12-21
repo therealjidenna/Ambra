@@ -66,7 +66,8 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 const val MAX_GROUP = 20
-private const val MAX_AVATAR_BYTES = 140_000
+private const val MAX_AVATAR_BYTES = 100_000
+private const val MAX_FULL_PHOTO_BYTES = 700_000
 
 data class Me(
     val uid: String,
@@ -147,32 +148,75 @@ private fun encodeAvatarBitmap(rawBytes: ByteArray): String? {
     BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
     if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
     var sample = 1
-    while (bounds.outWidth / sample > 512 || bounds.outHeight / sample > 512) sample *= 2
+    while (bounds.outWidth / sample > 1440 || bounds.outHeight / sample > 1440) sample *= 2
     val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
     val side = minOf(decoded.width, decoded.height)
     val cropped = Bitmap.createBitmap(decoded, ((decoded.width - side) / 2).coerceAtLeast(0), ((decoded.height - side) / 2).coerceAtLeast(0), side, side)
-    val targetSide = minOf(side, 256)
-    val scaled = if (side > targetSide) Bitmap.createScaledBitmap(cropped, targetSide, targetSide, true) else cropped
-    if (scaled !== cropped) cropped.recycle()
-    if (decoded !== scaled && decoded !== cropped) decoded.recycle()
-    var quality = 80
-    val out = ByteArrayOutputStream()
-    while (quality >= 35) {
-        out.reset()
-        scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
-        if (out.size() <= MAX_AVATAR_BYTES) break
-        quality -= 10
+    if (decoded !== cropped) decoded.recycle()
+    // Small square copy used in chat lists. The full photo is saved separately.
+    for (target in intArrayOf(400, 320, 256)) {
+        val targetSide = minOf(side, target)
+        val scaled = if (side > targetSide) Bitmap.createScaledBitmap(cropped, targetSide, targetSide, true) else cropped
+        var quality = 90
+        val out = ByteArrayOutputStream()
+        while (quality >= 55) {
+            out.reset()
+            scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
+            if (out.size() <= MAX_AVATAR_BYTES) break
+            quality -= 7
+        }
+        if (scaled !== cropped) scaled.recycle()
+        if (out.size() <= MAX_AVATAR_BYTES) {
+            cropped.recycle()
+            return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+        }
     }
-    scaled.recycle()
-    if (out.size() > MAX_AVATAR_BYTES) return null
-    return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+    cropped.recycle()
+    return null
+}
+
+/** The big copy: whole picture (no cropping), up to 1600px on the long side, near-original quality. */
+private fun encodeFullPhoto(rawBytes: ByteArray): String? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    var sample = 1
+    while (bounds.outWidth / sample > 3200 || bounds.outHeight / sample > 3200) sample *= 2
+    val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
+    for (longSide in intArrayOf(1600, 1280, 1024, 800)) {
+        val big = maxOf(decoded.width, decoded.height)
+        val ratio = if (big > longSide) longSide.toFloat() / big else 1f
+        val scaled = if (ratio < 1f) Bitmap.createScaledBitmap(decoded, (decoded.width * ratio).toInt().coerceAtLeast(1), (decoded.height * ratio).toInt().coerceAtLeast(1), true) else decoded
+        var quality = 94
+        val out = ByteArrayOutputStream()
+        while (quality >= 70) {
+            out.reset()
+            scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
+            if (out.size() <= MAX_FULL_PHOTO_BYTES) break
+            quality -= 6
+        }
+        if (scaled !== decoded) scaled.recycle()
+        if (out.size() <= MAX_FULL_PHOTO_BYTES) {
+            decoded.recycle()
+            return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+        }
+    }
+    decoded.recycle()
+    return null
 }
 
 @Composable
-private fun AvatarBadge(label: String, avatarB64: String, sizeDp: Int = 42, zoomable: Boolean = false) {
+private fun AvatarBadge(label: String, avatarB64: String, sizeDp: Int = 42, zoomable: Boolean = false, uid: String = "") {
     val bmp = remember(avatarB64) { decodeAvatarBitmap(avatarB64) }
     val initial = label.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "?"
     var viewing by remember { mutableStateOf(false) }
+    var fullBmp by remember { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(viewing, uid) {
+        if (viewing && uid.isNotEmpty() && fullBmp == null) {
+            val b64 = runCatching { db().collection("users").document(uid).get().await().getString("avatarFullB64").orEmpty() }.getOrDefault("")
+            if (b64.isNotEmpty()) fullBmp = withContext(Dispatchers.Default) { decodeAvatarBitmap(b64) }
+        }
+    }
     if (bmp != null) {
         Image(
             bitmap = bmp.asImageBitmap(), contentDescription = "Avatar", contentScale = ContentScale.Crop,
@@ -186,7 +230,7 @@ private fun AvatarBadge(label: String, avatarB64: String, sizeDp: Int = 42, zoom
     if (viewing && bmp != null) {
         Dialog(onDismissRequest = { viewing = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
             Box(Modifier.fillMaxSize().background(Black).tap { viewing = false }, contentAlignment = Alignment.Center) {
-                Image(bitmap = bmp.asImageBitmap(), contentDescription = "Photo", contentScale = ContentScale.Fit, modifier = Modifier.fillMaxWidth().aspectRatio(1f))
+                Image(bitmap = (fullBmp ?: bmp).asImageBitmap(), contentDescription = "Photo", contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
                 Row(Modifier.align(Alignment.TopStart).fillMaxWidth().statusBarsPadding().padding(horizontal = 20.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(label, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                     LinkButton("Close", Yellow) { viewing = false }
@@ -868,7 +912,7 @@ private fun ContactProfileScreen(chat: Convo, myUid: String, onBack: () -> Unit,
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Spacer(Modifier.height(12.dp)); Row(Modifier.fillMaxWidth()) { LinkButton("Back", onClick = onBack) }
-        Spacer(Modifier.height(16.dp)); AvatarBadge(name, avatar, 140, zoomable = true)
+        Spacer(Modifier.height(16.dp)); AvatarBadge(name, avatar, 140, zoomable = true, uid = peerUid)
         Spacer(Modifier.height(16.dp)); Text(name, color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
         if (username.isNotEmpty()) Text("@$username", color = Yellow, fontSize = 16.sp)
         if (statusNote.isNotEmpty()) { Spacer(Modifier.height(6.dp)); Text(statusNote, color = Grey, fontSize = 14.sp) }
@@ -966,11 +1010,12 @@ private fun AccountScreen(auth: FirebaseAuth, user: FirebaseUser, me: Me, onProf
         scope.launch {
             val raw = withContext(Dispatchers.IO) { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }
             val encoded = withContext(Dispatchers.Default) { raw?.let { encodeAvatarBitmap(it) } }
-            if (encoded == null) nameNote = "Image too large or unreadable."
+            val full = withContext(Dispatchers.Default) { raw?.let { encodeFullPhoto(it) } }
+            if (encoded == null || full == null) nameNote = "Image too large or unreadable."
             else {
                 avatarB64 = encoded
                 runCatching {
-                    db().collection("users").document(me.uid).set(mapOf("avatarB64" to encoded), SetOptions.merge()).await()
+                    db().collection("users").document(me.uid).set(mapOf("avatarB64" to encoded, "avatarFullB64" to full), SetOptions.merge()).await()
                     onProfileUpdated(me.copy(avatarB64 = encoded)); nameNote = "Avatar updated."
                 }.onFailure { nameNote = "Could not save avatar." }
             }
@@ -996,7 +1041,7 @@ private fun AccountScreen(auth: FirebaseAuth, user: FirebaseUser, me: Me, onProf
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
         Spacer(Modifier.height(12.dp)); LinkButton("Back", onClick = onBack); Title("Account & Profile"); Spacer(Modifier.height(10.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            AvatarBadge(me.name, avatarB64, 56, zoomable = true); Spacer(Modifier.width(14.dp))
+            AvatarBadge(me.name, avatarB64, 56, zoomable = true, uid = me.uid); Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
                 Text(me.name, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                 Text("@${me.username}  •  $draftStatus", color = Yellow, fontSize = 13.sp)
@@ -1011,7 +1056,7 @@ private fun AccountScreen(auth: FirebaseAuth, user: FirebaseUser, me: Me, onProf
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             LinkButton("Change photo") { AppLock.expectReturn(); pickAvatar.launch("image/*") }
-            if (avatarB64.isNotEmpty()) { Spacer(Modifier.width(20.dp)); LinkButton("Remove photo", Red) { avatarB64 = ""; scope.launch { runCatching { db().collection("users").document(me.uid).set(mapOf("avatarB64" to ""), SetOptions.merge()).await(); onProfileUpdated(me.copy(avatarB64 = "")); nameNote = "Avatar removed." } } } }
+            if (avatarB64.isNotEmpty()) { Spacer(Modifier.width(20.dp)); LinkButton("Remove photo", Red) { avatarB64 = ""; scope.launch { runCatching { db().collection("users").document(me.uid).set(mapOf("avatarB64" to "", "avatarFullB64" to ""), SetOptions.merge()).await(); onProfileUpdated(me.copy(avatarB64 = "")); nameNote = "Avatar removed." } } } }
         }
         if (draftBio.isNotEmpty() && !editingName) { Spacer(Modifier.height(4.dp)); Text(draftBio, color = Grey, fontSize = 14.sp) }
         Spacer(Modifier.height(10.dp)); Text("Status", color = Grey, fontSize = 14.sp); Spacer(Modifier.height(6.dp))
