@@ -3,13 +3,17 @@ package com.therealjidenna.ambra
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
-import android.os.PowerManager
-import android.provider.Settings
-import android.widget.Toast
 import android.os.Build
+import android.os.PowerManager
 import android.provider.MediaStore
+import android.provider.Settings
 import android.util.Base64
+import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -17,8 +21,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -31,6 +38,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -40,10 +48,6 @@ import androidx.fragment.app.FragmentActivity
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.SetOptions
-import java.text.SimpleDateFormat
-import java.util.Calendar
-import java.util.Date
-import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -54,6 +58,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 
 /* ---------- Settings kept on this phone ---------- */
 
@@ -175,7 +183,7 @@ object Stars {
                 )
             }
             out.sortedByDescending { it.starredAt }
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             emptyList()
         }
     }
@@ -297,7 +305,7 @@ fun savePhotoToGallery(context: Context, bytes: ByteArray): String {
         values.put(MediaStore.Images.Media.IS_PENDING, 0)
         resolver.update(uri, values, null, null)
         "Saved to your gallery (Pictures/Ambra)."
-    } catch (e: Exception) {
+    } catch (_: Exception) {
         "Could not save the photo."
     }
 }
@@ -305,16 +313,32 @@ fun savePhotoToGallery(context: Context, bytes: ByteArray): String {
 /* ---------- Settings screen ---------- */
 
 @Composable
+private fun ExtrasBackButton(onBack: () -> Unit) {
+    Box(
+        Modifier
+            .size(38.dp)
+            .clip(CircleShape)
+            .background(Card)
+            .border(BorderStroke(1.dp, Hairline), CircleShape)
+            .tap(onBack),
+        contentAlignment = Alignment.Center
+    ) {
+        Text("\u2039", color = Color.White, fontSize = 22.sp)
+    }
+}
+
+@Composable
 private fun ToggleRow(title: String, subtitle: String, on: Boolean, onChange: (Boolean) -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(Modifier.weight(1f)) {
-            Text(title, color = Color.White, fontSize = 16.sp)
+            Text(title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Medium)
             if (subtitle.isNotEmpty()) {
+                Spacer(Modifier.height(2.dp))
                 Text(subtitle, color = Grey, fontSize = 12.sp)
             }
         }
@@ -327,7 +351,7 @@ private fun ToggleRow(title: String, subtitle: String, on: Boolean, onChange: (B
                 checkedTrackColor = Yellow,
                 uncheckedThumbColor = Color.White,
                 uncheckedTrackColor = Segment,
-                uncheckedBorderColor = Grey
+                uncheckedBorderColor = Hairline
             )
         )
     }
@@ -335,9 +359,37 @@ private fun ToggleRow(title: String, subtitle: String, on: Boolean, onChange: (B
 
 @Composable
 private fun SectionLabel(text: String) {
-    Spacer(Modifier.height(20.dp))
-    Text(text, color = Grey, fontSize = 13.sp)
-    Spacer(Modifier.height(6.dp))
+    Spacer(Modifier.height(22.dp))
+    Text(
+        text,
+        color = Grey,
+        fontSize = 11.sp,
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = 2.sp
+    )
+    Spacer(Modifier.height(8.dp))
+}
+
+@Composable
+private fun ActionRowCard(
+    label: String,
+    accent: Color = Yellow,
+    onClick: () -> Unit
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(Card)
+            .border(BorderStroke(1.dp, Hairline), RoundedCornerShape(18.dp))
+            .tap(onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, color = accent, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+        Text("\u203A", color = Grey, fontSize = 18.sp)
+    }
 }
 
 @Composable
@@ -362,14 +414,21 @@ fun SettingsScreen(
     Column(
         Modifier
             .fillMaxSize()
+            .background(Black)
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp)
     ) {
-        Spacer(Modifier.height(12.dp))
-        LinkButton("Back", Yellow) { onBack() }
+        Spacer(Modifier.height(10.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            ExtrasBackButton(onBack)
+            Spacer(Modifier.width(14.dp))
+            Column {
+                Text("PREFERENCES", color = Grey, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 2.sp)
+                Text("Settings", color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.ExtraBold)
+            }
+        }
         Spacer(Modifier.height(4.dp))
-        Title("Settings")
-        Subtitle("@${me.username}")
+        Text("@${me.username}", color = Yellow, fontSize = 13.sp, modifier = Modifier.padding(start = 52.dp))
 
         SectionLabel("PRIVACY")
         Group {
@@ -405,18 +464,24 @@ fun SettingsScreen(
                 AppSettings.setPreviews(context, on)
             }
         }
-        Spacer(Modifier.height(6.dp))
-        LinkButton("Send a test notification") {
-            MessageWatcher.test(context)
-            Toast.makeText(context, "Sent. If you see nothing, allow notifications for Ambra in phone settings.", Toast.LENGTH_LONG).show()
-        }
-        LinkButton("Keep alerts working when Ambra is closed") {
-            runCatching {
-                val power = context.getSystemService(PowerManager::class.java)
-                if (power.isIgnoringBatteryOptimizations(context.packageName)) {
-                    Toast.makeText(context, "Already allowed.", Toast.LENGTH_SHORT).show()
-                } else {
-                    context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        Spacer(Modifier.height(8.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            ActionRowCard("Send a test notification") {
+                MessageWatcher.test(context)
+                Toast.makeText(
+                    context,
+                    "Sent. If you see nothing, allow notifications for Ambra in phone settings.",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+            ActionRowCard("Keep alerts working when Ambra is closed") {
+                runCatching {
+                    val power = context.getSystemService(PowerManager::class.java)
+                    if (power.isIgnoringBatteryOptimizations(context.packageName)) {
+                        Toast.makeText(context, "Already allowed.", Toast.LENGTH_SHORT).show()
+                    } else {
+                        context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                    }
                 }
             }
         }
@@ -424,7 +489,7 @@ fun SettingsScreen(
             "To silence one chat, press and hold it in your chat list and tap Mute.",
             color = Grey,
             fontSize = 12.sp,
-            modifier = Modifier.padding(top = 6.dp)
+            modifier = Modifier.padding(top = 8.dp)
         )
 
         SectionLabel("SECURITY")
@@ -458,51 +523,53 @@ fun SettingsScreen(
             }
         }
         if (lockOn) {
-            LinkButton("Lock after: ${AppLock.timeoutLabel(lockTimeout)} (tap to change)", Yellow) {
+            Spacer(Modifier.height(8.dp))
+            ActionRowCard("Lock after: ${AppLock.timeoutLabel(lockTimeout)} (tap to change)") {
                 lockTimeout = AppLock.nextTimeout(context)
             }
         }
         if (note.isNotEmpty()) {
-            Text(note, color = Yellow, fontSize = 13.sp)
+            Text(note, color = Yellow, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
         }
 
         SectionLabel("ACCESSIBILITY AND LANGUAGE")
-        LinkButton("Accessibility (text size, display and more)", Yellow) {
-            runCatching { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
-        }
-        Spacer(Modifier.height(6.dp))
-        LinkButton("App language", Yellow) {
-            runCatching {
-                if (Build.VERSION.SDK_INT >= 33) {
-                    context.startActivity(
-                        Intent(Settings.ACTION_APP_LOCALE_SETTINGS)
-                            .setData(android.net.Uri.fromParts("package", context.packageName, null))
-                    )
-                } else {
-                    context.startActivity(Intent(Settings.ACTION_LOCALE_SETTINGS))
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            ActionRowCard("Accessibility (text size, display and more)") {
+                runCatching { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+            }
+            ActionRowCard("App language") {
+                runCatching {
+                    if (Build.VERSION.SDK_INT >= 33) {
+                        context.startActivity(
+                            Intent(Settings.ACTION_APP_LOCALE_SETTINGS)
+                                .setData(android.net.Uri.fromParts("package", context.packageName, null))
+                        )
+                    } else {
+                        context.startActivity(Intent(Settings.ACTION_LOCALE_SETTINGS))
+                    }
+                }.onFailure {
+                    Toast.makeText(context, "Open your phone's Settings and look for Language.", Toast.LENGTH_LONG).show()
                 }
-            }.onFailure {
-                Toast.makeText(context, "Open your phone's Settings and look for Language.", Toast.LENGTH_LONG).show()
             }
         }
 
         SectionLabel("MORE")
-        LinkButton("Starred messages", Yellow) { onStarred() }
-        Spacer(Modifier.height(6.dp))
-        LinkButton("Account, profile and storage", Yellow) { onAccount() }
-        Spacer(Modifier.height(6.dp))
-        LinkButton("Invite a friend", Yellow) {
-            val invite = "Join me on Ambra. Add me with my username @${me.username}" +
-                (if (me.pin.isNotEmpty()) " or my PIN ${formatPin(me.pin)}." else ".")
-            val send = Intent(Intent.ACTION_SEND).apply {
-                type = "text/plain"
-                putExtra(Intent.EXTRA_TEXT, invite)
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            ActionRowCard("Starred messages", onClick = onStarred)
+            ActionRowCard("Account, profile and storage", onClick = onAccount)
+            ActionRowCard("Invite a friend") {
+                val invite = "Join me on Ambra. Add me with my username @${me.username}" +
+                    (if (me.pin.isNotEmpty()) " or my PIN ${formatPin(me.pin)}." else ".")
+                val send = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, invite)
+                }
+                runCatching { context.startActivity(Intent.createChooser(send, "Invite a friend")) }
             }
-            runCatching { context.startActivity(Intent.createChooser(send, "Invite a friend")) }
+            ActionRowCard(if (helpOpen) "Hide help" else "Help") { helpOpen = !helpOpen }
         }
-        Spacer(Modifier.height(6.dp))
-        LinkButton(if (helpOpen) "Hide help" else "Help", Yellow) { helpOpen = !helpOpen }
         if (helpOpen) {
+            Spacer(Modifier.height(8.dp))
             Group {
                 Text(
                     "Add a friend: search their username or PIN on the Chats screen.\n\n" +
@@ -512,15 +579,15 @@ fun SettingsScreen(
                         "No internet: use the Bluetooth tab to chat with people nearby.",
                     color = Color.White,
                     fontSize = 14.sp,
-                    modifier = Modifier.padding(12.dp)
+                    modifier = Modifier.padding(14.dp)
                 )
             }
         }
         if (isAdmin) {
-            Spacer(Modifier.height(6.dp))
-            LinkButton("Admin panel", Yellow) { onAdmin() }
+            Spacer(Modifier.height(8.dp))
+            ActionRowCard("Admin panel", onClick = onAdmin)
         }
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(28.dp))
     }
 }
 
@@ -541,7 +608,7 @@ fun StarredScreen(me: Me, onBack: () -> Unit, onOpenChat: (Convo) -> Unit) {
                     db().collection("chats").document(item.chatId).get().await()
                 }
                 if (doc.exists()) onOpenChat(convoFrom(doc)) else note = "That chat no longer exists."
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 note = "Could not open the chat. Check your connection."
             }
         }
@@ -550,60 +617,83 @@ fun StarredScreen(me: Me, onBack: () -> Unit, onOpenChat: (Convo) -> Unit) {
     Column(
         Modifier
             .fillMaxSize()
+            .background(Black)
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp)
     ) {
-        Spacer(Modifier.height(12.dp))
-        LinkButton("Back", Yellow) { onBack() }
+        Spacer(Modifier.height(10.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            ExtrasBackButton(onBack)
+            Spacer(Modifier.width(14.dp))
+            Column {
+                Text("SAVED", color = Grey, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 2.sp)
+                Text("Starred", color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.ExtraBold)
+            }
+        }
         Spacer(Modifier.height(4.dp))
-        Title("Starred")
-        Subtitle("Only you can see these.")
-        Spacer(Modifier.height(16.dp))
+        Text("Only you can see these.", color = Grey, fontSize = 13.sp, modifier = Modifier.padding(start = 52.dp))
+        Spacer(Modifier.height(18.dp))
         if (note.isNotEmpty()) {
             Text(note, color = Yellow, fontSize = 13.sp)
             Spacer(Modifier.height(8.dp))
         }
         if (items.isEmpty()) {
-            Text(
-                "No starred messages yet. Press and hold a message in a chat, then tap Star.",
-                color = Grey,
-                fontSize = 14.sp
-            )
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(Card)
+                    .border(BorderStroke(1.dp, Hairline), RoundedCornerShape(20.dp))
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    "No starred messages yet. Press and hold a message in a chat, then tap Star.",
+                    color = Grey,
+                    fontSize = 14.sp
+                )
+            }
         }
         items.forEach { item ->
-            Group {
-                Column(Modifier.padding(14.dp)) {
-                    Text(
-                        item.chatTitle.ifBlank { "Chat" },
-                        color = Yellow,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(item.fromName, color = Grey, fontSize = 12.sp)
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        item.text.ifBlank {
-                            when (item.kind) {
-                                "photo" -> "Photo"
-                                "audio" -> "Voice note"
-                                else -> "Message"
-                            }
-                        },
-                        color = Color.White,
-                        fontSize = 15.sp
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                        LinkButton("Open chat", Yellow) { open(item) }
-                        LinkButton("Unstar", Red) {
-                            Stars.remove(context, me.uid, item.msgId)
-                            items = Stars.all(context, me.uid)
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(Card)
+                    .border(BorderStroke(1.dp, Yellow.copy(alpha = 0.25f)), RoundedCornerShape(20.dp))
+                    .padding(14.dp)
+            ) {
+                Text(
+                    item.chatTitle.ifBlank { "Chat" },
+                    color = Yellow,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(item.fromName, color = Grey, fontSize = 12.sp)
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    item.text.ifBlank {
+                        when (item.kind) {
+                            "photo" -> "Photo"
+                            "audio" -> "Voice note"
+                            "location" -> "Location"
+                            else -> "Message"
                         }
+                    },
+                    color = Color.White,
+                    fontSize = 15.sp
+                )
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                    LinkButton("Open chat", Yellow) { open(item) }
+                    LinkButton("Unstar", Red) {
+                        Stars.remove(context, me.uid, item.msgId)
+                        items = Stars.all(context, me.uid)
                     }
                 }
             }
             Spacer(Modifier.height(10.dp))
         }
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(28.dp))
     }
 }
