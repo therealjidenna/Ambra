@@ -9,16 +9,32 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -94,6 +110,17 @@ fun friendly(e: Exception): String = when {
     else -> e.localizedMessage ?: "Something went wrong."
 }
 
+/* ---------- Design Tokens (Ambra Shell) ---------- */
+
+private object AmbraAuthTokens {
+    val GraphiteSurface = Color(0xFF0E0F12)
+    val CharcoalPill = Color(0xFF17181D)
+    val HairlineBorder = Color(0x1FFFFFFF)
+    val ActiveYellowBorder = Color(0x66F5C400)
+    val SilverMuted = Color(0xFF9A9FA8)
+    val NoticeBg = Color(0x1AF5C400)
+}
+
 /* ---------- Screens ---------- */
 
 @Composable
@@ -134,6 +161,107 @@ fun AmbraApp() {
             }
             val activity = context as? FragmentActivity
             if (AppLock.locked && activity != null) LockOverlay(activity)
+        }
+    }
+}
+
+@Composable
+private fun AmbraMarkHeader(creating: Boolean) {
+    Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(AmbraAuthTokens.CharcoalPill)
+                    .border(BorderStroke(1.dp, AmbraAuthTokens.ActiveYellowBorder), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Canvas(modifier = Modifier.size(18.dp)) {
+                    drawCircle(
+                        color = Yellow,
+                        radius = size.minDimension * 0.42f,
+                        style = Stroke(width = 2.dp.toPx())
+                    )
+                    drawLine(
+                        color = Yellow,
+                        start = Offset(size.width * 0.5f, size.height * 0.16f),
+                        end = Offset(size.width * 0.5f, size.height * 0.84f),
+                        strokeWidth = 2.dp.toPx(),
+                        cap = StrokeCap.Round
+                    )
+                }
+            }
+            Text(
+                text = "AMBRA",
+                color = Yellow,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 3.sp
+            )
+            Spacer(Modifier.weight(1f))
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(AmbraAuthTokens.CharcoalPill)
+                    .border(BorderStroke(1.dp, AmbraAuthTokens.HairlineBorder), RoundedCornerShape(999.dp))
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    text = "E2E • LOCAL READY",
+                    color = AmbraAuthTokens.SilverMuted,
+                    fontSize = 10.sp,
+                    letterSpacing = 1.sp
+                )
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Title(if (creating) "Create Account" else "Log In")
+            Subtitle(
+                if (creating) "Encrypted identity for cloud or phone storage."
+                else "Welcome back to your Ambra field."
+            )
+        }
+    }
+}
+
+@Composable
+private fun AuthModeSwitch(
+    creating: Boolean,
+    enabled: Boolean,
+    onSelect: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(AmbraAuthTokens.GraphiteSurface)
+            .border(BorderStroke(1.dp, AmbraAuthTokens.HairlineBorder), RoundedCornerShape(16.dp))
+            .padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        listOf(true to "New Account", false to "Sign In").forEach { (isCreate, label) ->
+            val selected = creating == isCreate
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(if (selected) Yellow else Color.Transparent)
+                    .clickable(enabled = enabled) { onSelect(isCreate) }
+                    .padding(vertical = 10.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = label,
+                    color = if (selected) Black else AmbraAuthTokens.SilverMuted,
+                    fontSize = 13.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                )
+            }
         }
     }
 }
@@ -212,62 +340,97 @@ private fun AuthScreen(auth: FirebaseAuth, onDone: () -> Unit) {
         }
     }
 
-    Column(
-        Modifier
+    Box(
+        modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp)
+            .background(
+                Brush.radialGradient(
+                    colors = listOf(Color(0x26F5C400), Color.Transparent),
+                    center = Offset(320f, 90f),
+                    radius = 780f
+                )
+            )
     ) {
-        Spacer(Modifier.height(40.dp))
-        Title(if (creating) "Create Account" else "Log In")
-        Subtitle(if (creating) "Join Ambra with your email." else "Welcome back to Ambra.")
-        Spacer(Modifier.height(24.dp))
+        Column(
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+        ) {
+            Spacer(Modifier.height(32.dp))
+            AmbraMarkHeader(creating = creating)
+            Spacer(Modifier.height(22.dp))
 
-        Group {
-            if (creating) {
-                Field(name, { name = it }, "Your name")
-                Line()
-            }
-            Field(email, { email = it }, "Email address", KeyboardType.Email)
-        }
-        Spacer(Modifier.height(16.dp))
-
-        Group {
-            Field(secret, { secret = it }, "Password", KeyboardType.Password, true)
-            if (creating) {
-                Line()
-                Field(confirm, { confirm = it }, "Confirm password", KeyboardType.Password, true)
-            }
-        }
-
-        ErrorText(error)
-        if (notice.isNotEmpty()) {
-            Spacer(Modifier.height(8.dp))
-            Text(notice, color = Yellow, fontSize = 14.sp)
-        }
-        if (!creating) {
-            Spacer(Modifier.height(4.dp))
-            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
-                LinkButton("Forgot password?", Yellow) {
-                    if (!busy) forgotPassword()
-                }
-            }
-        }
-        Spacer(Modifier.height(20.dp))
-
-        PrimaryButton(if (busy) "Please wait..." else "Continue", !busy) { submit() }
-        Spacer(Modifier.height(8.dp))
-        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-            LinkButton(
-                if (creating) "Already have an account? Log in" else "New here? Create account",
-                Yellow
-            ) {
-                if (!busy) {
-                    creating = !creating
+            AuthModeSwitch(creating = creating, enabled = !busy) { target ->
+                if (creating != target) {
+                    creating = target
                     reset()
                 }
             }
+            Spacer(Modifier.height(18.dp))
+
+            Group {
+                if (creating) {
+                    Field(name, { name = it }, "Your name")
+                    Line()
+                }
+                Field(email, { email = it }, "Email address", KeyboardType.Email)
+            }
+            Spacer(Modifier.height(14.dp))
+
+            Group {
+                Field(secret, { secret = it }, "Password", KeyboardType.Password, true)
+                if (creating) {
+                    Line()
+                    Field(confirm, { confirm = it }, "Confirm password", KeyboardType.Password, true)
+                }
+            }
+
+            ErrorText(error)
+
+            AnimatedVisibility(
+                visible = notice.isNotEmpty(),
+                enter = fadeIn(),
+                exit = fadeOut()
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 12.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(AmbraAuthTokens.NoticeBg)
+                        .border(BorderStroke(1.dp, AmbraAuthTokens.ActiveYellowBorder), RoundedCornerShape(14.dp))
+                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                ) {
+                    Text(notice, color = Yellow, fontSize = 13.sp, lineHeight = 18.sp)
+                }
+            }
+
+            if (!creating) {
+                Spacer(Modifier.height(8.dp))
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+                    LinkButton("Forgot password?", Yellow) {
+                        if (!busy) forgotPassword()
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(22.dp))
+
+            PrimaryButton(if (busy) "Please wait..." else "Continue", !busy) { submit() }
+            Spacer(Modifier.height(12.dp))
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                LinkButton(
+                    if (creating) "Already have an account? Log in" else "New here? Create account",
+                    AmbraAuthTokens.SilverMuted
+                ) {
+                    if (!busy) {
+                        creating = !creating
+                        reset()
+                    }
+                }
+            }
+            Spacer(Modifier.height(28.dp))
         }
-        Spacer(Modifier.height(24.dp))
     }
 }
