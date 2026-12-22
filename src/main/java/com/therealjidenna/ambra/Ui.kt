@@ -13,6 +13,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -53,7 +54,7 @@ enum class ThemePreset(
     val card: Color,
     val segment: Color
 ) {
-    AMBRA_GOLD("Ambra Gold", Color(0xFFFFD60A), Color(0xFF1C1C1E), Color(0xFF2C2C2E)),
+    AMBRA_GOLD("Ambra Gold", Color(0xFFFFD60A), Color(0xFF121214), Color(0xFF232329)),
     EMERALD("Emerald", Color(0xFF30D158), Color(0xFF14211A), Color(0xFF1E3328)),
     COBALT("Cobalt", Color(0xFF0A84FF), Color(0xFF141C26), Color(0xFF1E2B3A)),
     CRIMSON("Crimson", Color(0xFFFF453A), Color(0xFF241618), Color(0xFF362023)),
@@ -70,6 +71,7 @@ enum class ThemePreset(
 val Black = Color(0xFF000000)
 val Grey = Color(0xFF8E8E93)
 val Red = Color(0xFFFF453A)
+val Hairline = Color(0x1AFFFFFF)
 
 var Card by mutableStateOf(ThemePreset.AMBRA_GOLD.card)
 var Segment by mutableStateOf(ThemePreset.AMBRA_GOLD.segment)
@@ -134,9 +136,10 @@ fun Group(content: @Composable ColumnScope.() -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(20.dp))
             .background(Card)
-            .padding(horizontal = 4.dp, vertical = 2.dp),
+            .border(1.dp, Hairline, RoundedCornerShape(20.dp))
+            .padding(horizontal = 8.dp, vertical = 6.dp),
         content = content
     )
 }
@@ -190,6 +193,7 @@ fun SearchField(
             .height(40.dp)
             .clip(RoundedCornerShape(20.dp))
             .background(Card)
+            .border(1.dp, Hairline, RoundedCornerShape(20.dp))
             .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -368,7 +372,7 @@ fun PrimaryButton(text: String, enabled: Boolean, onClick: () -> Unit) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(26.dp))
             .background(if (enabled) Yellow else Segment)
             .then(if (enabled) Modifier.tap(onClick) else Modifier)
             .padding(vertical = 14.dp),
@@ -402,6 +406,6 @@ fun Line() {
         modifier = Modifier
             .fillMaxWidth()
             .height(1.dp)
-            .background(Segment)
+            .background(Color(0x0FFFFFFF))
     )
 }
