@@ -521,6 +521,7 @@ fun HomeScreen(auth: FirebaseAuth, user: FirebaseUser, onSignedOut: () -> Unit) 
     var showSettings by remember { mutableStateOf(false) }
     var showStarred by remember { mutableStateOf(false) }
     var showBroadcast by remember { mutableStateOf(false) }
+    var showNewChat by remember { mutableStateOf(false) }
     var adminUser by remember { mutableStateOf(false) }
     LaunchedEffect(user.uid) { adminUser = isAdmin(user.uid) }
 
@@ -602,6 +603,10 @@ fun HomeScreen(auth: FirebaseAuth, user: FirebaseUser, onSignedOut: () -> Unit) 
             BackHandler { profileChat = null }
             ContactProfileScreen(chatForProfile, current.uid, { profileChat = null }) { profileChat = null; open = chatForProfile }
         }
+        showNewChat -> {
+            BackHandler { showNewChat = false }
+            NewMessageScreen(current, { showNewChat = false }, { showNewChat = false; newGroup = true }, { showNewChat = false; showBroadcast = true }, { showNewChat = false; showBluetooth = true }) { showNewChat = false; open = it }
+        }
         newGroup -> { BackHandler { newGroup = false }; NewGroupScreen(current, { newGroup = false }) { newGroup = false; open = it } }
         showUpdates -> { BackHandler { showUpdates = false }; UpdatesScreen(current) { showUpdates = false } }
         showBroadcast -> { BackHandler { showBroadcast = false }; BroadcastScreen(current) { showBroadcast = false } }
@@ -609,7 +614,7 @@ fun HomeScreen(auth: FirebaseAuth, user: FirebaseUser, onSignedOut: () -> Unit) 
         showAccount -> { BackHandler { showAccount = false }; AccountScreen(auth, user, current, { updated -> me = updated; LocalStore.saveMe(context, updated) }, { showAccount = false }, onSignedOut) { showAdmin = true } }
         showStarred -> { BackHandler { showStarred = false }; StarredScreen(current, { showStarred = false }) { showStarred = false; showSettings = false; open = it } }
         showSettings -> { BackHandler { showSettings = false }; SettingsScreen(current, adminUser, { showSettings = false }, { showAccount = true }, { showStarred = true }) { showAdmin = true } }
-        else -> ChatListScreen(current, { showSettings = true }, { showBluetooth = true }, { showUpdates = true }, { newGroup = true }, { showBroadcast = true }, { showStarred = true }, { profileChat = it }) { open = it }
+        else -> ChatListScreen(current, { showSettings = true }, { showBluetooth = true }, { showUpdates = true }, { newGroup = true }, { showNewChat = true }, { showBroadcast = true }, { showStarred = true }, { profileChat = it }) { open = it }
     }
 }
 
@@ -621,6 +626,7 @@ private fun ChatListScreen(
     onBluetooth: () -> Unit,
     onUpdates: () -> Unit,
     onNewGroup: () -> Unit,
+    onNewChat: () -> Unit,
     onBroadcast: () -> Unit,
     onStarred: () -> Unit,
     onProfile: (Convo) -> Unit,
@@ -809,7 +815,7 @@ private fun ChatListScreen(
     }
 
     val fabActions = listOf(
-        FabAction("\uD83D\uDCAC", "New chat") { searchFocus.requestFocus() },
+        FabAction("\uD83D\uDCAC", "New chat") { onNewChat() },
         FabAction("\uD83D\uDC65", "New group") { onNewGroup() },
         FabAction("\uD83D\uDCE2", "New broadcast") { onBroadcast() },
         FabAction("\u2605", "Starred messages") { onStarred() },
@@ -881,14 +887,6 @@ private fun ChatListScreen(
                 Spacer(Modifier.height(14.dp))
                 SearchField(chatSearch, { chatSearch = it }, focusRequester = searchFocus)
                 Spacer(Modifier.height(10.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("All", "Unread", "Favorites", "Groups").forEach { label ->
-                        val on = filter == label
-                        Box(Modifier.clip(RoundedCornerShape(18.dp)).background(if (on) Yellow else Card).border(1.dp, if (on) Yellow else Hairline, RoundedCornerShape(18.dp)).tap { filter = label; actionChat = null }.padding(horizontal = 14.dp, vertical = 7.dp)) {
-                            Text(label, color = if (on) Black else Color.White, fontSize = 14.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Medium)
-                        }
-                    }
-                }
                 ErrorText(error)
                 foundPerson?.let { person ->
                     Row(Modifier.fillMaxWidth().padding(top = 10.dp).clip(RoundedCornerShape(14.dp)).background(Card).tap { openDirectWith(person) }.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1029,6 +1027,104 @@ private fun ChatListScreen(
             DockItem(DockIcon.CALLS, "Calls", false) { Toast.makeText(context, "Calls are coming soon.", Toast.LENGTH_SHORT).show() }
         }
         FabMenu(fabActions, Modifier.fillMaxSize(), bottomOffset = 16.dp, centered = true)
+    }
+}
+
+@Composable
+private fun NewMessageScreen(
+    me: Me,
+    onClose: () -> Unit,
+    onNewGroup: () -> Unit,
+    onBroadcast: () -> Unit,
+    onBluetooth: () -> Unit,
+    onOpen: (Convo) -> Unit
+) {
+    val context = LocalContext.current
+    var query by remember { mutableStateOf("") }
+    var chats by remember { mutableStateOf(listOf<Convo>()) }
+    var avatars by remember { mutableStateOf(mapOf<String, String>()) }
+    var found by remember { mutableStateOf<Person?>(null) }
+    LaunchedEffect(me.uid) {
+        chats = withContext(Dispatchers.IO) { LocalStore.loadChats(context, me.uid) }.filterNot { it.group }
+        avatars = withContext(Dispatchers.IO) { LocalStore.loadAvatars(context, me.uid) }
+    }
+    val typed = query.trim()
+    LaunchedEffect(typed) {
+        found = null
+        if (typed.length < 3) return@LaunchedEffect
+        delay(500)
+        found = runCatching { findPerson(typed)?.takeIf { it.uid != me.uid } }.getOrNull()
+    }
+    val shown = chats.filter { c -> typed.isEmpty() || c.title(me.uid).contains(typed, ignoreCase = true) || c.usernames.values.any { it.contains(typed, ignoreCase = true) } }
+    val shape = RoundedCornerShape(20.dp)
+
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
+        Spacer(Modifier.height(10.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(38.dp).clip(CircleShape).background(Card).border(1.dp, Hairline, CircleShape).tap(onClose), contentAlignment = Alignment.Center) {
+                Text("\u2715", color = Color.White, fontSize = 15.sp)
+            }
+            Spacer(Modifier.width(16.dp))
+            Text("NEW MESSAGE", color = Grey, fontSize = 12.sp, fontWeight = FontWeight.Medium, letterSpacing = 3.sp)
+        }
+        Spacer(Modifier.height(10.dp))
+        Field(query, { query = it }, "Username or PIN")
+        Line()
+        found?.let { person ->
+            Spacer(Modifier.height(10.dp))
+            Row(Modifier.fillMaxWidth().clip(shape).background(Card).border(1.dp, Yellow, shape).tap {
+                val members = listOf(me.uid, person.uid).sorted()
+                onOpen(Convo(members.joinToString("_"), false, "", "", members, mapOf(me.uid to me.name, person.uid to person.name), mapOf(me.uid to me.username, person.uid to person.username)))
+            }.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(person.name, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                    Text("@${person.username}", color = Grey, fontSize = 13.sp)
+                }
+                Text("Start chat", color = Yellow, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            listOf(Triple("\uD83D\uDC65", "New group", onNewGroup), Triple("\uD83D\uDCE2", "Broadcast", onBroadcast), Triple("\uD83D\uDCE1", "Bluetooth", onBluetooth)).forEach { (icon, label, action) ->
+                Column(Modifier.weight(1f).clip(shape).background(Card).border(1.dp, Hairline, shape).tap(action).padding(14.dp)) {
+                    Text(icon, fontSize = 20.sp)
+                    Spacer(Modifier.height(12.dp))
+                    Text(label, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                }
+            }
+        }
+        if (typed.isEmpty() && chats.isNotEmpty()) {
+            Spacer(Modifier.height(24.dp))
+            Text("RECENT PEOPLE", color = Grey, fontSize = 11.sp, fontWeight = FontWeight.Medium, letterSpacing = 2.sp)
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                val recent = chats.sortedByDescending { it.updatedAtMillis }.take(3)
+                recent.forEach { chat ->
+                    Column(Modifier.weight(1f).clip(shape).background(Card).border(1.dp, Hairline, shape).tap { onOpen(chat) }.padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        AvatarBadge(chat.title(me.uid), avatars[chat.other(me.uid)].orEmpty(), 44)
+                        Spacer(Modifier.height(8.dp))
+                        Text(chat.title(me.uid), color = Color.White, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                repeat(3 - recent.size) { Spacer(Modifier.weight(1f)) }
+            }
+        }
+        if (shown.isNotEmpty()) {
+            Spacer(Modifier.height(24.dp))
+            Text("DIRECTORY", color = Grey, fontSize = 11.sp, fontWeight = FontWeight.Medium, letterSpacing = 2.sp)
+            shown.sortedBy { it.title(me.uid).lowercase() }.forEach { chat ->
+                Row(Modifier.fillMaxWidth().tap { onOpen(chat) }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    AvatarBadge(chat.title(me.uid), avatars[chat.other(me.uid)].orEmpty(), 42)
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(chat.title(me.uid), color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                        Text("@${chat.usernames[chat.other(me.uid)].orEmpty()}", color = Grey, fontSize = 12.sp)
+                    }
+                    Text("\u203A", color = Grey, fontSize = 22.sp)
+                }
+            }
+        }
+        Spacer(Modifier.height(24.dp))
     }
 }
 
