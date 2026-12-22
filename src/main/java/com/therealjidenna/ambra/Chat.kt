@@ -28,6 +28,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -88,7 +89,6 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -192,14 +192,28 @@ fun PhotoViewer(bytes: ByteArray, onClose: () -> Unit) {
                     .align(Alignment.TopEnd)
                     .statusBarsPadding()
                     .padding(16.dp),
-                horizontalArrangement = Arrangement.spacedBy(20.dp)
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                LinkButton("Save", Yellow) {
-                    saveScope.launch {
-                        saveNote = withContext(Dispatchers.IO) { savePhotoToGallery(context, bytes) }
-                    }
-                }
-                LinkButton("Close", Yellow) { onClose() }
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(Card)
+                        .border(BorderStroke(1.dp, Hairline), RoundedCornerShape(18.dp))
+                        .tap {
+                            saveScope.launch {
+                                saveNote = withContext(Dispatchers.IO) { savePhotoToGallery(context, bytes) }
+                            }
+                        }
+                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                ) { Text("Save", color = Yellow, fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(Card)
+                        .border(BorderStroke(1.dp, Hairline), RoundedCornerShape(18.dp))
+                        .tap { onClose() }
+                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                ) { Text("Close", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
             }
             if (saveNote.isNotEmpty()) {
                 Text(
@@ -208,7 +222,10 @@ fun PhotoViewer(bytes: ByteArray, onClose: () -> Unit) {
                     fontSize = 13.sp,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(24.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Card)
+                        .border(BorderStroke(1.dp, Hairline), RoundedCornerShape(14.dp))
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
                 )
             }
         }
@@ -364,13 +381,9 @@ private fun shrinkPhoto(bytes: ByteArray): ByteArray? {
     return out.toByteArray()
 }
 
-// Decrypted messages stay in memory per chat, so reopening a chat does not decrypt everything again.
 private val chatCaches = java.util.concurrent.ConcurrentHashMap<String, MutableMap<String, Pair<String, Message>>>()
-
-// Public keys stay in memory so only the first message to someone needs lookups.
 private val keyCache = java.util.concurrent.ConcurrentHashMap<String, String>()
 
-// Always lock my own copy with the key that really lives on this phone, so I can always read what I send.
 fun withMyKey(myUid: String, keys: Map<String, String>): Map<String, String> =
     keys + (myUid to Crypto.publicKey(myUid))
 
@@ -447,7 +460,7 @@ private enum class CmpGlyphKind { PHOTO, CAMERA, PIN, PLUS, VOICE, LOCK }
 private fun CmpAttachTile(label: String, kind: CmpGlyphKind, onClick: () -> Unit) {
     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(64.dp).tap(onClick)) {
         Box(
-            Modifier.size(48.dp).clip(CircleShape).background(Segment),
+            Modifier.size(48.dp).clip(CircleShape).background(Segment).border(BorderStroke(1.dp, Hairline), CircleShape),
             contentAlignment = Alignment.Center
         ) { CmpGlyph(kind, Yellow, Modifier.size(22.dp)) }
         Spacer(Modifier.height(6.dp))
@@ -459,7 +472,7 @@ private fun CmpAttachTile(label: String, kind: CmpGlyphKind, onClick: () -> Unit
 private fun CmpEmojiTile(label: String, emoji: String, onClick: () -> Unit) {
     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(64.dp).tap(onClick)) {
         Box(
-            Modifier.size(48.dp).clip(CircleShape).background(Segment),
+            Modifier.size(48.dp).clip(CircleShape).background(Segment).border(BorderStroke(1.dp, Hairline), CircleShape),
             contentAlignment = Alignment.Center
         ) { Text(emoji, fontSize = 22.sp) }
         Spacer(Modifier.height(6.dp))
@@ -548,10 +561,14 @@ private fun CmpRecordingStrip(
     val secs = (millis / 1000L).toInt()
     val timer = "%d:%02d".format(secs / 60, secs % 60)
     Row(
-        modifier = modifier.clip(RoundedCornerShape(26.dp)).background(Segment).padding(horizontal = 16.dp),
+        modifier = modifier
+            .clip(RoundedCornerShape(26.dp))
+            .background(Segment)
+            .border(BorderStroke(1.dp, if (cancelling) Red.copy(alpha = 0.6f) else Yellow.copy(alpha = 0.45f)), RoundedCornerShape(26.dp))
+            .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(Modifier.size(10.dp).clip(CircleShape).background(Yellow))
+        Box(Modifier.size(10.dp).clip(CircleShape).background(if (cancelling) Red else Yellow))
         Spacer(Modifier.width(10.dp))
         Text(timer, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.width(12.dp))
@@ -579,14 +596,22 @@ private fun CmpRecordingStrip(
 
 @Composable
 private fun HeaderCircle(symbol: String, size: Int, onClick: () -> Unit) {
-    Box(Modifier.size(36.dp).clip(CircleShape).background(Segment).tap(onClick), contentAlignment = Alignment.Center) {
+    Box(
+        Modifier
+            .size(36.dp)
+            .clip(CircleShape)
+            .background(Segment)
+            .border(BorderStroke(1.dp, Hairline), CircleShape)
+            .tap(onClick),
+        contentAlignment = Alignment.Center
+    ) {
         Text(symbol, color = Color.White, fontSize = size.sp)
     }
 }
 
 @Composable
 private fun VoiceRow(playing: Boolean, speed: Float, onPlay: () -> Unit, onSpeed: () -> Unit) {
-    Row(Modifier.width(220.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.width(224.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(36.dp).clip(CircleShape).background(Yellow).tap(onPlay), contentAlignment = Alignment.Center) {
             Text(if (playing) "\u25A0" else "\u25B6", color = Black, fontSize = 14.sp)
         }
@@ -600,7 +625,12 @@ private fun VoiceRow(playing: Boolean, speed: Float, onPlay: () -> Unit, onSpeed
         Text(
             (if (speed == 1.5f) "1.5" else speed.toInt().toString()) + "x",
             color = Color.White, fontSize = 11.sp,
-            modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(Black).tap(onSpeed).padding(horizontal = 6.dp, vertical = 3.dp)
+            modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .background(Black)
+                .border(BorderStroke(1.dp, Hairline), RoundedCornerShape(6.dp))
+                .tap(onSpeed)
+                .padding(horizontal = 6.dp, vertical = 3.dp)
         )
     }
 }
@@ -847,8 +877,6 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
         val batch = db().batch()
         batch.set(chatRef, chatData, SetOptions.merge())
         batch.set(msgRef, msgPayload)
-        // Don't wait for the server: Firestore shows the message at once and syncs it
-        // when the connection allows, even offline.
         batch.commit().addOnFailureListener { status = "Could not send. ${it.localizedMessage}" }
 
         if (storageMode == StorageMode.PHONE) {
@@ -1029,7 +1057,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
         sending = true; status = ""
         scope.launch {
             runCatching { dispatchPayload("location", loc.toByteArray(Charsets.UTF_8), "Check-in location") }
-                .onFailure { status = "Could not send location. ${it.localizedMessage}" }
+                .onFailure { status = "Could not send location. ${e.localizedMessage}" }
             sending = false
         }
     }
@@ -1091,7 +1119,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
             val mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "*/*"
             AppLock.expectReturn()
             context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             status = "No app on this phone can open that file."
         }
     }
@@ -1228,7 +1256,8 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                 } else when (kind) {
                     "photo" -> {
                         if (storageMode == StorageMode.PHONE) LocalStore.save(context, me.uid, chat.id, StoredMessage(doc.id, from, atMillis, "photo", plain, expMillis, replyId))
-                        run { val pic = picture(plain, 2); Message(doc.id, from, "photo", if (pic == null) "Photo could not open." else "", plain, pic, edited, reactions, expMillis) }
+                        val pic = picture(plain, 2)
+                        Message(doc.id, from, "photo", if (pic == null) "Photo could not open." else "", plain, pic, edited, reactions, expMillis)
                     }
                     "audio" -> {
                         if (storageMode == StorageMode.PHONE) LocalStore.save(context, me.uid, chat.id, StoredMessage(doc.id, from, atMillis, "audio", plain, expMillis, replyId))
@@ -1346,15 +1375,8 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                     }
                     editingMsg = null; draft = ""; lastTypingPing = 0L; setTyping(chat.id, me.uid, false)
                 } else {
-                    // Empty the box right away; put the text back only if sending fails.
                     draft = ""; schedulePickerOpen = false; lastTypingPing = 0L
-                    val sent = try {
-                        dispatchPayload("text", text.toByteArray(Charsets.UTF_8), text.replace('\n', ' '))
-                    } catch (e: Exception) {
-                        status = "Could not send. ${e.localizedMessage}"
-                        false
-                    }
-                    if (!sent && draft.isEmpty()) draft = text
+                    dispatchPayload("text", text.toByteArray(Charsets.UTF_8), text.replace('\n', ' '))
                 }
             } catch (e: Exception) {
                 status = "Could not send. ${e.localizedMessage}"
@@ -1456,7 +1478,6 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
         }
     }
 
-    /** Refreshes the parent chat preview so the inbox never keeps a stale "Voice note" after unsend. */
     suspend fun syncChatPreviewAfterUnsend(deletedId: String) {
         val chatRef = db().collection("chats").document(chat.id)
         val remaining = runCatching {
@@ -1602,11 +1623,27 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
         }
     }
 
-    Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp).clip(RoundedCornerShape(32.dp)).background(Card).border(1.dp, Hairline, RoundedCornerShape(32.dp)).padding(horizontal = 8.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+    Column(Modifier.fillMaxSize().background(Black)) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp)
+                .clip(RoundedCornerShape(32.dp))
+                .background(Card)
+                .border(1.dp, Hairline, RoundedCornerShape(32.dp))
+                .padding(horizontal = 8.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             HeaderCircle("\u2039", 26, onBack)
             Spacer(Modifier.width(10.dp))
-            Box(Modifier.size(36.dp).clip(CircleShape).background(Black).border(1.dp, Hairline, CircleShape), contentAlignment = Alignment.Center) {
+            Box(
+                Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(Segment)
+                    .border(1.dp, Yellow.copy(alpha = 0.45f), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
                 Text(chat.title(me.uid).trim().firstOrNull()?.uppercaseChar()?.toString() ?: "?", color = Yellow, fontSize = 15.sp, fontWeight = FontWeight.Bold)
             }
             Spacer(Modifier.width(10.dp))
@@ -1630,25 +1667,31 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
         }
 
         AnimatedVisibility(visible = notesOpen) {
-            Column(Modifier.fillMaxWidth().background(Segment).padding(horizontal = 16.dp, vertical = 10.dp)) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .background(Card)
+                    .border(BorderStroke(1.dp, Hairline))
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+            ) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("Shared Notes & Tasks", color = Yellow, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Text("SHARED NOTES & TASKS", color = Yellow, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.5.sp)
                     LinkButton("Close", Grey) { notesOpen = false }
                 }
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     BasicTextField(
                         value = noteDraft, onValueChange = { noteDraft = it },
                         textStyle = TextStyle(color = Color.White, fontSize = 14.sp), cursorBrush = SolidColor(Yellow),
-                        modifier = Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).background(Card).padding(horizontal = 10.dp, vertical = 8.dp),
+                        modifier = Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(Segment).border(BorderStroke(1.dp, Hairline), RoundedCornerShape(12.dp)).padding(horizontal = 12.dp, vertical = 8.dp),
                         decorationBox = { input -> if (noteDraft.isEmpty()) Text("Add shared note or task...", color = Grey, fontSize = 14.sp); input() }
                     )
                     Spacer(Modifier.width(8.dp))
                     LinkButton("Add", Yellow) { addSharedNote() }
                 }
                 sharedNotes.forEach { note ->
-                    Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text((if (note.done) "[x] " else "[ ] ") + note.text, color = if (note.done) Grey else Color.White, fontSize = 14.sp, modifier = Modifier.weight(1f).tap { toggleSharedNote(note) })
+                    Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text((if (note.done) "✓ " else "○ ") + note.text, color = if (note.done) Grey else Color.White, fontSize = 14.sp, modifier = Modifier.weight(1f).tap { toggleSharedNote(note) })
                         Spacer(Modifier.width(8.dp))
                         LinkButton("Del", Red) { deleteSharedNote(note) }
                     }
@@ -1657,7 +1700,15 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
         }
 
         AnimatedVisibility(visible = menuOpen) {
-            Column(Modifier.fillMaxWidth().heightIn(max = 400.dp).background(Card).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp)) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 400.dp)
+                    .background(Card)
+                    .border(BorderStroke(1.dp, Hairline))
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 10.dp)
+            ) {
                 LinkButton("Search in chat", Yellow) { searching = true; menuOpen = false }
                 LinkButton("Media, links and docs", Yellow) { mediaPanel = "Media"; menuOpen = false }
                 LinkButton("Disappearing messages: ${disappearLabel(chat.disappearSeconds)}", Yellow) { cycleDisappear() }
@@ -1723,7 +1774,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
         }
 
         if (mediaPanel.isNotEmpty()) {
-            Column(Modifier.fillMaxWidth().background(Segment).padding(horizontal = 16.dp, vertical = 10.dp)) {
+            Column(Modifier.fillMaxWidth().background(Card).border(BorderStroke(1.dp, Hairline)).padding(horizontal = 16.dp, vertical = 10.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
                         listOf("Media", "Docs", "Links").forEach { tab ->
@@ -1741,7 +1792,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                                 Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     rowItems.forEach { m ->
                                         m.photo?.let { bmp ->
-                                            Image(bitmap = bmp.asImageBitmap(), contentDescription = "Photo", contentScale = ContentScale.Crop, modifier = Modifier.size(72.dp).clip(RoundedCornerShape(8.dp)).tap { viewingPhoto = m.mediaBytes })
+                                            Image(bitmap = bmp.asImageBitmap(), contentDescription = "Photo", contentScale = ContentScale.Crop, modifier = Modifier.size(72.dp).clip(RoundedCornerShape(10.dp)).tap { viewingPhoto = m.mediaBytes })
                                         }
                                     }
                                 }
@@ -1768,8 +1819,8 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
         }
 
         if (scheduledItems.isNotEmpty()) {
-            Column(Modifier.fillMaxWidth().background(Segment).padding(horizontal = 16.dp, vertical = 8.dp)) {
-                Text("Scheduled (${scheduledItems.size})", color = Yellow, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Column(Modifier.fillMaxWidth().background(Card).border(BorderStroke(1.dp, Hairline)).padding(horizontal = 16.dp, vertical = 8.dp)) {
+                Text("SCHEDULED (${scheduledItems.size})", color = Yellow, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.5.sp)
                 scheduledItems.forEach { item ->
                     val timeStr = SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(item.sendAtMillis))
                     Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -1784,7 +1835,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
         val activeActionMsg = selectedMsg
         AnimatedVisibility(visible = activeActionMsg != null) {
             if (activeActionMsg != null) {
-                Column(Modifier.fillMaxWidth().background(Segment).padding(horizontal = 20.dp, vertical = 10.dp)) {
+                Column(Modifier.fillMaxWidth().background(Card).border(BorderStroke(1.dp, Yellow.copy(alpha = 0.35f))).padding(horizontal = 20.dp, vertical = 10.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
                         QUICK_REACTIONS.forEach { emoji -> Text(emoji, fontSize = 22.sp, modifier = Modifier.tap { toggleReaction(activeActionMsg, emoji) }) }
                     }
@@ -1810,9 +1861,9 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
 
         val forwardMsg = forwardingMsg
         if (forwardMsg != null) {
-            Column(Modifier.fillMaxWidth().background(Segment).padding(horizontal = 16.dp, vertical = 10.dp)) {
+            Column(Modifier.fillMaxWidth().background(Card).border(BorderStroke(1.dp, Hairline)).padding(horizontal = 16.dp, vertical = 10.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("Forward to", color = Yellow, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Text("FORWARD TO", color = Yellow, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.5.sp)
                     LinkButton("Close", Grey) { forwardingMsg = null; forwardNote = "" }
                 }
                 if (forwardNote.isNotEmpty()) Text(forwardNote, color = Yellow, fontSize = 13.sp)
@@ -1833,11 +1884,11 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
 
         val shownMessages = if (searching && searchQuery.isNotBlank()) messages.filter { it.text.contains(searchQuery.trim(), ignoreCase = true) } else messages
         if (searching) {
-            Row(Modifier.fillMaxWidth().background(Segment).padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().background(Card).border(BorderStroke(1.dp, Hairline)).padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 BasicTextField(
                     value = searchQuery, onValueChange = { searchQuery = it },
                     textStyle = TextStyle(color = Color.White, fontSize = 16.sp), cursorBrush = SolidColor(Yellow),
-                    modifier = Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).background(Card).padding(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(Segment).padding(horizontal = 12.dp, vertical = 8.dp),
                     decorationBox = { input -> if (searchQuery.isEmpty()) Text("Search messages", color = Grey, fontSize = 16.sp); input() }
                 )
                 Spacer(Modifier.width(10.dp)); LinkButton("Close", Grey) { searching = false; searchQuery = "" }
@@ -1845,10 +1896,25 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
             if (searchQuery.isNotBlank()) Text("${shownMessages.size} found", color = Grey, fontSize = 12.sp, modifier = Modifier.padding(start = 16.dp, top = 4.dp))
         }
 
-        LazyColumn(state = listState, modifier = Modifier.weight(1f).fillMaxWidth().background(WALLPAPERS[wallpaper].second).padding(horizontal = 16.dp), contentPadding = PaddingValues(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.weight(1f).fillMaxWidth().background(WALLPAPERS[wallpaper].second).padding(horizontal = 16.dp),
+            contentPadding = PaddingValues(vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             item(key = "lock-pill") {
                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    Text("\uD83D\uDD12  END-TO-END ENCRYPTED", color = Grey, fontSize = 10.sp, letterSpacing = 1.sp, modifier = Modifier.clip(RoundedCornerShape(14.dp)).background(Card).border(1.dp, Hairline, RoundedCornerShape(14.dp)).padding(horizontal = 12.dp, vertical = 6.dp))
+                    Text(
+                        "\uD83D\uDD12  END-TO-END ENCRYPTED",
+                        color = Grey,
+                        fontSize = 10.sp,
+                        letterSpacing = 1.sp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Card)
+                            .border(1.dp, Hairline, RoundedCornerShape(14.dp))
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
                 }
             }
             items(shownMessages, key = { it.id }) { msg ->
@@ -1865,25 +1931,29 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                         if (senderName.isNotEmpty()) Text(senderName, color = Grey, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp))
                         val bubble = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp, bottomEnd = if (mine) 4.dp else 22.dp, bottomStart = if (mine) 22.dp else 4.dp)
                         Box(
-                            modifier = Modifier.widthIn(max = 280.dp).clip(bubble).background(if (mine) Color(0xFF1A1A1E) else Card)
-                                .border(1.dp, if (mine) Yellow.copy(alpha = 0.4f) else Hairline, bubble)
+                            modifier = Modifier
+                                .widthIn(max = 284.dp)
+                                .clip(bubble)
+                                .background(if (mine) Color(0xFF1A1A1E) else Card)
+                                .border(1.dp, if (mine) Yellow.copy(alpha = 0.42f) else Hairline, bubble)
                                 .combinedClickable(
                                     onClick = { val bytes = msg.mediaBytes; if (msg.kind == "audio") playAudio(msg) else if (msg.kind == "document") openDocument(msg) else if (msg.kind == "photo" && bytes != null) viewingPhoto = bytes },
                                     onLongClick = { selectedMsg = msg }
-                                ).padding(if (msg.photo != null) 6.dp else 12.dp)
+                                )
+                                .padding(if (msg.photo != null) 6.dp else 12.dp)
                         ) {
                             Column {
                                 val quotedId = replyMap[msg.id].orEmpty()
                                 if (quotedId.isNotEmpty()) {
                                     val quoted = messages.firstOrNull { it.id == quotedId }
-                                    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Segment).padding(horizontal = 8.dp, vertical = 5.dp)) {
+                                    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Segment).padding(horizontal = 8.dp, vertical = 5.dp)) {
                                         Text(if (quoted == null) "Original message" else nameOf(quoted), color = Yellow, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                         Text(if (quoted == null) "No longer available" else snippetOf(quoted), color = Grey, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                     }
                                     Spacer(Modifier.height(6.dp))
                                 }
                                 msg.photo?.let { bmp ->
-                                    Image(bitmap = bmp.asImageBitmap(), contentDescription = "Photo", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp).clip(RoundedCornerShape(12.dp)))
+                                    Image(bitmap = bmp.asImageBitmap(), contentDescription = "Photo", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp).clip(RoundedCornerShape(14.dp)))
                                 }
                                 if (msg.kind == "audio") {
                                     VoiceRow(playingMsgId == msg.id, voiceSpeed, { playAudio(msg) }) { voiceSpeed = if (voiceSpeed == 1f) 1.5f else if (voiceSpeed == 1.5f) 2f else 1f; player?.let { p -> runCatching { if (p.isPlaying) p.playbackParams = p.playbackParams.setSpeed(voiceSpeed) } } }
@@ -1896,13 +1966,14 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                                         val votes = msg.reactions.values.count { it == "#$i" }
                                         val chosen = myVote == "#$i"
                                         Row(
-                                            Modifier.fillMaxWidth().padding(top = 6.dp).clip(RoundedCornerShape(8.dp))
+                                            Modifier.fillMaxWidth().padding(top = 6.dp).clip(RoundedCornerShape(10.dp))
                                                 .background(Segment)
-                                                .tap { voteOnPoll(msg, i) }.padding(horizontal = 8.dp, vertical = 8.dp),
+                                                .border(BorderStroke(1.dp, if (chosen) Yellow.copy(alpha = 0.5f) else Hairline), RoundedCornerShape(10.dp))
+                                                .tap { voteOnPoll(msg, i) }.padding(horizontal = 10.dp, vertical = 8.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Text((if (chosen) "\u25CF " else "\u25CB ") + option, color = Color.White, fontSize = 15.sp, fontWeight = if (chosen) FontWeight.Bold else FontWeight.Normal, modifier = Modifier.weight(1f))
-                                            Text("$votes", color = Grey, fontSize = 14.sp)
+                                            Text("$votes", color = if (chosen) Yellow else Grey, fontSize = 14.sp)
                                         }
                                     }
                                     Text("$totalVotes vote" + if (totalVotes == 1) "" else "s", color = Grey, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
@@ -1916,7 +1987,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                         }
                         Row(Modifier.padding(top = 3.dp, start = 4.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                             val sentAt = atMap[msg.id] ?: 0L
-                            if (sentAt > 0L) Text(java.text.SimpleDateFormat("h:mm a", java.util.Locale.getDefault()).format(java.util.Date(sentAt)), color = Grey, fontSize = 10.sp)
+                            if (sentAt > 0L) Text(SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(sentAt)), color = Grey, fontSize = 10.sp)
                             if (mine) {
                                 val state = tickState(chat, me.uid, sentAt, AppSettings.readReceipts(context))
                                 Spacer(Modifier.width(6.dp))
@@ -1930,7 +2001,14 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                         if (msg.reactions.isNotEmpty() && msg.kind != "poll") {
                             Row(modifier = Modifier.padding(top = 3.dp, start = 4.dp, end = 4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                 msg.reactions.values.groupingBy { it }.eachCount().forEach { (emoji, count) ->
-                                    Box(Modifier.clip(RoundedCornerShape(10.dp)).background(Segment).tap { toggleReaction(msg, emoji) }.padding(horizontal = 6.dp, vertical = 2.dp)) {
+                                    Box(
+                                        Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(Segment)
+                                            .border(BorderStroke(1.dp, Hairline), RoundedCornerShape(10.dp))
+                                            .tap { toggleReaction(msg, emoji) }
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    ) {
                                         Text(if (count > 1) "$emoji $count" else emoji, color = Color.White, fontSize = 12.sp)
                                     }
                                 }
@@ -1945,14 +2023,14 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
         if (status.isNotEmpty()) Text(status, color = Red, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
 
         AnimatedVisibility(visible = editingMsg != null) {
-            Row(Modifier.fillMaxWidth().background(Segment).padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().background(Card).border(BorderStroke(1.dp, Hairline)).padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text("Editing message", color = Yellow, fontSize = 13.sp)
                 LinkButton("Cancel", Grey) { editingMsg = null; draft = "" }
             }
         }
 
         AnimatedVisibility(visible = schedulePickerOpen && editingMsg == null) {
-            Row(Modifier.fillMaxWidth().background(Segment).padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().background(Card).border(BorderStroke(1.dp, Hairline)).padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Schedule:", color = Grey, fontSize = 13.sp)
                 LinkButton("15m", Yellow) { scheduleDraft(15 * 60_000L) }
                 LinkButton("1h", Yellow) { scheduleDraft(60 * 60_000L) }
@@ -1962,7 +2040,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
         }
 
         AnimatedVisibility(visible = attachOpen && editingMsg == null && !recording, enter = expandVertically(tween(180)) + fadeIn(tween(180)), exit = shrinkVertically(tween(150)) + fadeOut(tween(150))) {
-            Column(Modifier.fillMaxWidth().background(Card).padding(horizontal = 20.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Column(Modifier.fillMaxWidth().background(Card).border(BorderStroke(1.dp, Hairline)).padding(horizontal = 20.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Top) {
                     CmpAttachTile("Photos", CmpGlyphKind.PHOTO) { attachOpen = false; if (!sending) { AppLock.expectReturn(); pickPhoto.launch("image/*") } }
                     CmpAttachTile("Camera", CmpGlyphKind.CAMERA) { attachOpen = false; openCamera() }
@@ -1979,9 +2057,9 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
         }
 
         if (stickersOpen) {
-            Column(Modifier.fillMaxWidth().background(Card).padding(horizontal = 12.dp, vertical = 8.dp)) {
+            Column(Modifier.fillMaxWidth().background(Card).border(BorderStroke(1.dp, Hairline)).padding(horizontal = 12.dp, vertical = 8.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("Stickers", color = Yellow, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Text("STICKERS", color = Yellow, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.5.sp)
                     LinkButton("Close", Grey) { stickersOpen = false }
                 }
                 Column(Modifier.heightIn(max = 210.dp).verticalScroll(rememberScrollState())) {
@@ -1995,9 +2073,9 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
         }
 
         if (contactPickerOpen) {
-            Column(Modifier.fillMaxWidth().background(Segment).padding(horizontal = 16.dp, vertical = 10.dp)) {
+            Column(Modifier.fillMaxWidth().background(Card).border(BorderStroke(1.dp, Hairline)).padding(horizontal = 16.dp, vertical = 10.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("Share a contact", color = Yellow, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Text("SHARE A CONTACT", color = Yellow, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.5.sp)
                     LinkButton("Close", Grey) { contactPickerOpen = false }
                 }
                 if (contactTargets.isEmpty()) Text("No contacts to share yet.", color = Grey, fontSize = 13.sp)
@@ -2010,9 +2088,9 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
         }
 
         if (pollOpen) {
-            Column(Modifier.fillMaxWidth().background(Segment).padding(horizontal = 16.dp, vertical = 10.dp)) {
+            Column(Modifier.fillMaxWidth().background(Card).border(BorderStroke(1.dp, Hairline)).padding(horizontal = 16.dp, vertical = 10.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("New poll", color = Yellow, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Text("NEW POLL", color = Yellow, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.5.sp)
                     LinkButton("Close", Grey) { pollOpen = false }
                 }
                 Group { Field(pollQuestion, { if (it.length <= 120) pollQuestion = it }, "Question") }
@@ -2028,7 +2106,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
         }
 
         replyingTo?.let { replyTarget ->
-            Row(Modifier.fillMaxWidth().background(Segment).padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().background(Card).border(BorderStroke(1.dp, Hairline)).padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("Replying to ${nameOf(replyTarget)}", color = Yellow, fontSize = 12.sp)
                     Text(snippetOf(replyTarget), color = Grey, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -2049,7 +2127,15 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                     AnimatedVisibility(visible = recording && !recordingLocked) {
                         Box(Modifier.fillMaxWidth().padding(end = 12.dp, top = 6.dp), contentAlignment = Alignment.CenterEnd) {
                             val lockActive = slideDy <= -lockPx
-                            Box(Modifier.graphicsLayer { translationY = (slideDy.coerceIn(-lockPx, 0f)) * 0.25f }.size(44.dp).clip(RoundedCornerShape(22.dp)).background(if (lockActive) Yellow else Card), contentAlignment = Alignment.Center) {
+                            Box(
+                                Modifier
+                                    .graphicsLayer { translationY = (slideDy.coerceIn(-lockPx, 0f)) * 0.25f }
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(22.dp))
+                                    .background(if (lockActive) Yellow else Card)
+                                    .border(BorderStroke(1.dp, if (lockActive) Yellow else Hairline), RoundedCornerShape(22.dp)),
+                                contentAlignment = Alignment.Center
+                            ) {
                                 CmpGlyph(CmpGlyphKind.LOCK, if (lockActive) Black else Yellow, Modifier.size(20.dp))
                             }
                         }
@@ -2057,7 +2143,17 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
 
                     Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 10.dp), verticalAlignment = Alignment.Bottom) {
                         Box(Modifier.weight(1f)) {
-                            Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).graphicsLayer { alpha = if (recording) 0f else 1f }.clip(RoundedCornerShape(26.dp)).background(Card).border(1.dp, Hairline, RoundedCornerShape(26.dp)).padding(start = 6.dp, end = 12.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 52.dp)
+                                    .graphicsLayer { alpha = if (recording) 0f else 1f }
+                                    .clip(RoundedCornerShape(26.dp))
+                                    .background(Card)
+                                    .border(1.dp, Hairline, RoundedCornerShape(26.dp))
+                                    .padding(start = 6.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 if (editingMsg == null) {
                                     Box(Modifier.size(40.dp).clip(CircleShape).background(if (attachOpen) Yellow.copy(alpha = 0.18f) else Segment).tap { if (!sending) { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); attachOpen = !attachOpen } }, contentAlignment = Alignment.Center) {
                                         CmpGlyph(CmpGlyphKind.PLUS, if (attachOpen) Yellow else Color.White, Modifier.size(20.dp).graphicsLayer { rotationZ = plusTurn })
@@ -2095,7 +2191,11 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
 
                         if (showMic && !recordingLocked) {
                             Box(
-                                Modifier.size(52.dp).graphicsLayer { scaleX = micScale; scaleY = micScale }.clip(CircleShape).background(Yellow)
+                                Modifier
+                                    .size(52.dp)
+                                    .graphicsLayer { scaleX = micScale; scaleY = micScale }
+                                    .clip(CircleShape)
+                                    .background(Yellow)
                                     .pointerInput(Unit) {
                                         awaitEachGesture {
                                             val down = awaitFirstDown(requireUnconsumed = false)
