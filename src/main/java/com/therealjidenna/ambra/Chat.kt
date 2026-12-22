@@ -1057,7 +1057,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
         sending = true; status = ""
         scope.launch {
             runCatching { dispatchPayload("location", loc.toByteArray(Charsets.UTF_8), "Check-in location") }
-                .onFailure { status = "Could not send location. ${e.localizedMessage}" }
+                .onFailure { e -> status = "Could not send location. ${e.localizedMessage}" }
             sending = false
         }
     }
