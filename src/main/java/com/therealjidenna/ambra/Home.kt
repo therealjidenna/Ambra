@@ -9,44 +9,41 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.clickable
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.Path
-import androidx.compose.foundation.Canvas
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -300,6 +297,7 @@ private fun decryptPreviewText(uid: String, chat: Convo): String {
         "location" -> "${prefix}Check-in location"
         "document" -> "${prefix}Document"
         "poll" -> "${prefix}Poll"
+        "bluetooth_beam" -> "${prefix}Bluetooth beam"
         else -> prefix + String(plain, Charsets.UTF_8).replace('\n', ' ')
     }
 }
@@ -491,7 +489,12 @@ private fun StoragePickerScreen(me: Me, onDone: (StorageMode) -> Unit) {
         Spacer(Modifier.height(24.dp))
         StorageMode.entries.forEach { mode ->
             val active = mode == selected
-            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(if (active) Segment else Card).tap { selected = mode }.padding(16.dp)) {
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
+                    .background(if (active) Segment else Card)
+                    .border(1.dp, if (active) Yellow else Hairline, RoundedCornerShape(18.dp))
+                    .tap { selected = mode }.padding(16.dp)
+            ) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text(if (mode == StorageMode.CLOUD) "Cloud Storage" else "Phone Storage", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                     Box(Modifier.size(12.dp).clip(CircleShape).background(if (active) Yellow else Grey.copy(alpha = 0.35f)))
@@ -660,7 +663,6 @@ private fun ChatListScreen(
     var messageHits by remember { mutableStateOf(listOf<MessageHit>()) }
     var foundPerson by remember { mutableStateOf<Person?>(null) }
     var filter by remember { mutableStateOf("All") }
-    val searchFocus = remember { FocusRequester() }
     var fieldView by rememberSaveable { mutableStateOf(true) }
 
     LaunchedEffect(me.uid) {
@@ -735,13 +737,6 @@ private fun ChatListScreen(
         }
     }
 
-    fun openDirectWith(person: Person) {
-        if (person.uid == me.uid) { error = "That's your own username."; return }
-        error = ""
-        val members = listOf(me.uid, person.uid).sorted()
-        onOpen(Convo(members.joinToString("_"), false, "", "", members, mapOf(me.uid to me.name, person.uid to person.name), mapOf(me.uid to me.username, person.uid to person.username)))
-    }
-
     DisposableEffect(me.uid) {
         val listener = db().collection("chats").whereArrayContains("members", me.uid)
             .addSnapshotListener { snapshot, problem ->
@@ -790,18 +785,17 @@ private fun ChatListScreen(
     }
 
     var searchOpen by rememberSaveable { mutableStateOf(false) }
-    var menuOpen by remember { mutableStateOf(false) }
     var previewChat by remember { mutableStateOf<Convo?>(null) }
 
     previewChat?.let { pc ->
         val big = if (pc.group) "" else avatars[pc.other(me.uid)].orEmpty()
         val bigBitmap = remember(big) { decodeAvatarBitmap(big) }
         Dialog(onDismissRequest = { previewChat = null }) {
-            Column(Modifier.width(300.dp).clip(RoundedCornerShape(16.dp)).background(Card)) {
+            Column(Modifier.width(300.dp).clip(RoundedCornerShape(20.dp)).background(Card).border(1.dp, Hairline, RoundedCornerShape(20.dp))) {
                 Box(Modifier.fillMaxWidth().aspectRatio(1f).background(Segment)) {
                     if (bigBitmap != null) Image(bigBitmap.asImageBitmap(), "Photo", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                     else Text(pc.title(me.uid).trim().firstOrNull()?.uppercaseChar()?.toString() ?: "?", color = Yellow, fontSize = 96.sp, fontWeight = FontWeight.Bold, modifier = Modifier.align(Alignment.Center))
-                    Box(Modifier.fillMaxWidth().background(Black.copy(alpha = 0.5f)).padding(horizontal = 14.dp, vertical = 10.dp)) {
+                    Box(Modifier.fillMaxWidth().background(Black.copy(alpha = 0.55f)).padding(horizontal = 14.dp, vertical = 10.dp)) {
                         Text(pc.title(me.uid), color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
@@ -820,7 +814,7 @@ private fun ChatListScreen(
         FabAction("\u2605", "Starred messages") { onStarred() },
         FabAction("\uD83D\uDCC2", if (showArchived) "Back to chats" else "Archived chats") { showArchived = !showArchived; actionChat = null },
         FabAction("\u25CE", "Updates") { onUpdates() },
-        FabAction("\uD83D\uDCE1", "Bluetooth chat") { onBluetooth() },
+        FabAction("\uD83D\uDCE1", "Bluetooth beam") { onBluetooth() },
         FabAction("\u2699", "Settings") { onSettings() }
     )
 
@@ -871,11 +865,11 @@ private fun ChatListScreen(
                         Box(Modifier.size(8.dp).clip(CircleShape).background(Yellow))
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(40.dp).clip(CircleShape).background(Card).border(1.dp, Hairline, CircleShape).tap { actionChat = null; searchOpen = true }, contentAlignment = Alignment.Center) {
-                        Magnifier(Color.White)
-                    }
-                    Spacer(Modifier.width(10.dp))
-                    Box(Modifier.tap { onMyProfile() }.clip(CircleShape).border(1.5.dp, Yellow, CircleShape).padding(3.dp)) { AvatarBadge(me.name, me.avatarB64, 34) }
+                        Box(Modifier.size(40.dp).clip(CircleShape).background(Card).border(1.dp, Hairline, CircleShape).tap { actionChat = null; searchOpen = true }, contentAlignment = Alignment.Center) {
+                            Magnifier(Color.White)
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Box(Modifier.tap { onMyProfile() }.clip(CircleShape).border(1.5.dp, Yellow, CircleShape).padding(3.dp)) { AvatarBadge(me.name, me.avatarB64, 34) }
                     }
                 }
                 Spacer(Modifier.height(14.dp))
@@ -909,7 +903,7 @@ private fun ChatListScreen(
                                 val avatar = if (chat.group) "" else avatars[chat.other(me.uid)].orEmpty()
                                 val shape = RoundedCornerShape(26.dp)
                                 Column(
-                                    modifier.clip(shape).background(Card).border(1.dp, if (unread) Yellow.copy(alpha = 0.5f) else Hairline, shape)
+                                    modifier.clip(shape).background(Card).border(1.dp, if (unread) Yellow.copy(alpha = 0.55f) else Hairline, shape)
                                         .combinedClickable(
                                             onClick = { if (actionChat == chat.id) actionChat = null else onOpen(chat) },
                                             onLongClick = { actionChat = chat.id; muteChoiceFor = null; confirmDeleteChat = null }
@@ -998,7 +992,7 @@ private fun ChatListScreen(
             DockItem(DockIcon.CHATS, "Chats", true) {}
             DockItem(DockIcon.UPDATES, "Updates", false) { onUpdates() }
             Spacer(Modifier.width(68.dp))
-            DockItem(DockIcon.BLUETOOTH, "Bluetooth", false) { onBluetooth() }
+            DockItem(DockIcon.BLUETOOTH, "Beam", false) { onBluetooth() }
             DockItem(DockIcon.CALLS, "Calls", false) { Toast.makeText(context, "Calls are coming soon.", Toast.LENGTH_SHORT).show() }
         }
         FabMenu(fabActions, Modifier.fillMaxSize(), bottomOffset = 16.dp, centered = true)
