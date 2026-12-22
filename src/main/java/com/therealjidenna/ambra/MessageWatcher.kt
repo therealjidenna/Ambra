@@ -4,24 +4,37 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
-import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
-import android.content.pm.ServiceInfo
-import android.os.Build
-import android.os.IBinder
 import android.util.Base64
+import com.google.android.gms.tasks.Tasks
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.ListenerRegistration
+import com.google.firebase.firestore.MetadataChanges
 import com.google.firebase.firestore.SetOptions
+import com.google.firebase.messaging.FirebaseMessaging
+import com.google.firebase.messaging.FirebaseMessagingService
+import com.google.firebase.messaging.RemoteMessage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 
-/** Tells the service whether Ambra is on screen, so it does not notify you about chats you can see. */
+/** Paste your Cloudflare Worker address here, with no slash at the end. */
+private const val WORKER_URL = "https://ambra-push.tonyexclusivelybranded.workers.dev"
+
+private const val MESSAGE_CHANNEL = "ambra_messages"
+private const val OLD_WATCH_CHANNEL = "ambra_watch"
+
+private val pushScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+/** Tells Ambra what is on screen, so it does not notify you about chats you can see. */
 object AppState {
     @Volatile
     var foreground = false
@@ -31,141 +44,194 @@ object AppState {
     var openChat = ""
 }
 
-/**
- * Keeps a quiet connection to your chats while Ambra is closed and shows a notification
- * for each new message. Messages are decrypted on this phone, so the preview is readable.
- */
-class MessageWatcher : Service() {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private var chatsSub: ListenerRegistration? = null
-    private var blockSub: ListenerRegistration? = null
-    private var authListener: FirebaseAuth.AuthStateListener? = null
-    private var watchingUid = ""
-
-    @Volatile
-    private var blocked: Set<String> = emptySet()
-
-    override fun onBind(intent: Intent?): IBinder? = null
-
-    override fun onCreate() {
-        super.onCreate()
-        makeChannels()
-        val note = Notification.Builder(this, WATCH_CHANNEL)
-            .setSmallIcon(android.R.drawable.stat_notify_chat)
-            .setContentTitle("Ambra")
-            .setContentText("Listening for new messages")
-            .setOngoing(true)
-            .build()
-        if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(WATCH_ID, note, ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING)
-        } else {
-            startForeground(WATCH_ID, note)
+/** Sends a signed-in request to the Worker. Returns true if it worked. Never call on the main thread. */
+private fun callWorker(path: String, body: JSONObject): Boolean {
+    return runCatching {
+        val user = FirebaseAuth.getInstance().currentUser ?: return false
+        val idToken = Tasks.await(user.getIdToken(false), 15, TimeUnit.SECONDS).token ?: return false
+        val connection = URL(WORKER_URL + path).openConnection() as HttpURLConnection
+        try {
+            connection.requestMethod = "POST"
+            connection.connectTimeout = 15_000
+            connection.readTimeout = 15_000
+            connection.doOutput = true
+            connection.setRequestProperty("Authorization", "Bearer $idToken")
+            connection.setRequestProperty("Content-Type", "application/json")
+            connection.outputStream.use { it.write(body.toString().toByteArray()) }
+            connection.responseCode == 200
+        } finally {
+            connection.disconnect()
         }
-    }
+    }.getOrDefault(false)
+}
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (authListener == null) {
-            val listener = FirebaseAuth.AuthStateListener { auth ->
-                val user = auth.currentUser
-                if (user == null) {
-                    stopWatching()
-                    getSystemService(NotificationManager::class.java).cancelAll()
-                    stopSelf()
-                } else if (user.uid != watchingUid) {
-                    startWatching(user.uid)
+private fun registerToken(token: String) {
+    pushScope.launch { callWorker("/register", JSONObject().put("token", token)) }
+}
+
+private fun makeChannels(context: Context) {
+    val manager = context.getSystemService(NotificationManager::class.java)
+    manager.createNotificationChannel(
+        NotificationChannel(MESSAGE_CHANNEL, "Messages", NotificationManager.IMPORTANCE_HIGH)
+    )
+    // Removes the old "Listening for new messages" category.
+    manager.deleteNotificationChannel(OLD_WATCH_CHANNEL)
+}
+
+private fun prefsFor(context: Context, uid: String): SharedPreferences =
+    context.getSharedPreferences("ambra_notify_$uid", Context.MODE_PRIVATE)
+
+/** Tells the sender this phone has the message (the grey double tick). */
+private fun markDelivered(uid: String, chat: Convo) {
+    val updated = chat.updatedAtMillis
+    if (updated <= 0L || chat.lastSender.isEmpty() || chat.lastSender == uid) return
+    if ((chat.deliveredMillis[uid] ?: 0L) >= updated || (chat.lastReadMillis[uid] ?: 0L) >= updated) return
+    db().collection("chats").document(chat.id)
+        .set(mapOf("delivered" to mapOf(uid to updated)), SetOptions.merge())
+}
+
+/**
+ * No background service any more. While Ambra is running this marks messages delivered
+ * and tells the Worker about messages you send. When Ambra is closed, push wakes it.
+ */
+object MessageWatcher {
+    private var chatsSub: ListenerRegistration? = null
+    private var watchingUid = ""
+    private var authListening = false
+    private val sending: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    /** Call this while Ambra is on screen and someone is signed in. */
+    fun start(context: Context) {
+        val app = context.applicationContext
+        val user = FirebaseAuth.getInstance().currentUser ?: return
+        makeChannels(app)
+        FirebaseMessaging.getInstance().token.addOnSuccessListener { registerToken(it) }
+
+        if (!authListening) {
+            authListening = true
+            FirebaseAuth.getInstance().addAuthStateListener { auth ->
+                if (auth.currentUser == null) {
+                    stop()
+                    app.getSystemService(NotificationManager::class.java).cancelAll()
                 }
             }
-            authListener = listener
-            FirebaseAuth.getInstance().addAuthStateListener(listener)
         }
-        return START_STICKY
+        if (watchingUid != user.uid) watch(app, user.uid)
     }
 
-    override fun onDestroy() {
-        authListener?.let { FirebaseAuth.getInstance().removeAuthStateListener(it) }
-        authListener = null
-        stopWatching()
-        scope.cancel()
-        super.onDestroy()
-    }
-
-    private fun makeChannels() {
-        val manager = getSystemService(NotificationManager::class.java)
-        manager.createNotificationChannel(
-            NotificationChannel(MESSAGE_CHANNEL, "Messages", NotificationManager.IMPORTANCE_HIGH)
-        )
-        manager.createNotificationChannel(
-            NotificationChannel(WATCH_CHANNEL, "Background connection", NotificationManager.IMPORTANCE_MIN)
-        )
-    }
-
-    private fun stopWatching() {
+    private fun stop() {
         chatsSub?.remove()
-        blockSub?.remove()
         chatsSub = null
-        blockSub = null
         watchingUid = ""
-        blocked = emptySet()
+        sending.clear()
     }
 
-    private fun startWatching(uid: String) {
-        stopWatching()
+    private fun watch(context: Context, uid: String) {
+        stop()
         watchingUid = uid
-        val prefs = getSharedPreferences("ambra_notify_$uid", Context.MODE_PRIVATE)
-        // The very first time, only remember what is already there so old chats do not all ping at once.
-        var baseline = !prefs.getBoolean("started", false)
-
-        blockSub = db().collection("users").document(uid).collection("blocked")
-            .addSnapshotListener { snap, _ ->
-                if (snap != null) blocked = snap.documents.map { it.id }.toSet()
-            }
+        val prefs = prefsFor(context, uid)
+        var baseline = !prefs.getBoolean("push_started", false)
 
         chatsSub = db().collection("chats").whereArrayContains("members", uid)
-            .addSnapshotListener { snap, problem ->
+            .addSnapshotListener(MetadataChanges.INCLUDE) { snap, problem ->
                 if (problem != null || snap == null) return@addSnapshotListener
-                val chats = snap.documents.map { convoFrom(it) }
-                val silent = baseline
-                baseline = false
-                scope.launch { handle(uid, prefs, chats, silent) }
+                for (doc in snap.documents) {
+                    // Wait until the message has really reached the server.
+                    if (doc.metadata.hasPendingWrites()) continue
+                    val chat = convoFrom(doc)
+                    val updated = chat.updatedAtMillis
+                    if (updated <= 0L) continue
+
+                    if (chat.lastSender != uid) {
+                        markDelivered(uid, chat)
+                        if (chat.lastReadMillis[uid] ?: 0L >= updated) {
+                            context.getSystemService(NotificationManager::class.java).cancel(chat.id, 1)
+                        }
+                        continue
+                    }
+
+                    val key = "p_${chat.id}"
+                    if (updated <= prefs.getLong(key, 0L)) continue
+                    if (baseline || chat.lastBody.isEmpty()) {
+                        prefs.edit().putLong(key, updated).apply()
+                        continue
+                    }
+                    val job = "${chat.id}:$updated"
+                    if (!sending.add(job)) continue
+                    pushScope.launch {
+                        if (callWorker("/notify", JSONObject().put("chatId", chat.id))) {
+                            prefs.edit().putLong(key, updated).apply()
+                        }
+                        sending.remove(job)
+                    }
+                }
+                if (baseline && !snap.metadata.isFromCache) {
+                    baseline = false
+                    prefs.edit().putBoolean("push_started", true).apply()
+                }
             }
     }
 
-    private fun handle(uid: String, prefs: SharedPreferences, chats: List<Convo>, silent: Boolean) {
-        val manager = getSystemService(NotificationManager::class.java)
-        val editor = prefs.edit()
-        for (chat in chats) {
-            val updated = chat.updatedAtMillis
-            if (updated <= 0L) continue
+    /** Shows a sample notification so you can check alerts work on this phone. */
+    fun test(context: Context) {
+        makeChannels(context)
+        val note = Notification.Builder(context, MESSAGE_CHANNEL)
+            .setSmallIcon(android.R.drawable.stat_notify_chat)
+            .setContentTitle("Ambra")
+            .setContentText("Notifications are working on this phone.")
+            .setAutoCancel(true)
+            .setColor(0xFFFFD60A.toInt())
+            .build()
+        context.getSystemService(NotificationManager::class.java).notify("test", 2, note)
+    }
+}
 
-            // Tell the sender this phone has the message (the grey double tick).
-            if (chat.lastSender.isNotEmpty() && chat.lastSender != uid &&
-                (chat.deliveredMillis[uid] ?: 0L) < updated &&
-                (chat.lastReadMillis[uid] ?: 0L) < updated
-            ) {
-                db().collection("chats").document(chat.id)
-                    .set(mapOf("delivered" to mapOf(uid to updated)), SetOptions.merge())
+/** Google wakes this when a message arrives. The text is decrypted here, on your phone. */
+class PushService : FirebaseMessagingService() {
+
+    override fun onNewToken(token: String) {
+        registerToken(token)
+    }
+
+    override fun onMessageReceived(message: RemoteMessage) {
+        val uid = FirebaseAuth.getInstance().currentUser?.uid ?: return
+        // Ignore alerts meant for an account that has signed out of this phone.
+        if (message.data["to"] != uid) return
+        val chatId = message.data["chatId"] ?: return
+        makeChannels(this)
+
+        val chat = runCatching {
+            convoFrom(Tasks.await(db().collection("chats").document(chatId).get(), 15, TimeUnit.SECONDS))
+        }.getOrNull()
+        if (chat == null) {
+            if (AppSettings.notifications(this) && !ChatPrefs.isMuted(this, uid, chatId)) {
+                show(chatId, "Ambra", "New message", System.currentTimeMillis())
             }
-
-            val read = chat.lastReadMillis[uid] ?: 0L
-            if (chat.lastSender == uid || read >= updated) {
-                manager.cancel(chat.id, 1)
-                continue
-            }
-
-            val lastNotified = prefs.getLong("n_${chat.id}", 0L)
-            if (updated <= lastNotified) continue
-            editor.putLong("n_${chat.id}", updated)
-
-            if (silent || (AppState.foreground && AppState.openChat == chat.id)) continue
-            if (!AppSettings.notifications(this) || ChatPrefs.isMuted(this, uid, chat.id)) continue
-            if (chat.lastBody.isEmpty() || chat.lastIv.isEmpty()) continue
-            if (chat.lastSender in blocked) continue
-            if (!chat.group && chat.other(uid) in blocked) continue
-
-            show(uid, chat, updated)
+            return
         }
-        if (silent) editor.putBoolean("started", true)
-        editor.apply()
+        markDelivered(uid, chat)
+
+        val updated = chat.updatedAtMillis
+        if (updated <= 0L || chat.lastSender == uid) return
+        if ((chat.lastReadMillis[uid] ?: 0L) >= updated) return
+        val prefs = prefsFor(this, uid)
+        if (updated <= prefs.getLong("n_$chatId", 0L)) return
+        prefs.edit().putLong("n_$chatId", updated).apply()
+
+        if (AppState.foreground && AppState.openChat == chatId) return
+        if (!AppSettings.notifications(this) || ChatPrefs.isMuted(this, uid, chatId)) return
+        if (chat.lastBody.isEmpty() || chat.lastIv.isEmpty()) return
+
+        val blocked = runCatching {
+            Tasks.await(
+                db().collection("users").document(uid).collection("blocked").get(), 10, TimeUnit.SECONDS
+            ).documents.map { it.id }.toSet()
+        }.getOrDefault(emptySet())
+        if (chat.lastSender in blocked) return
+        if (!chat.group && chat.other(uid) in blocked) return
+
+        val text = if (AppSettings.previews(this)) preview(uid, chat) else "New message"
+        show(chatId, chat.title(uid), text, updated)
     }
 
     private fun preview(uid: String, chat: Convo): String {
@@ -187,8 +253,7 @@ class MessageWatcher : Service() {
         return if (sender.isEmpty()) text else "$sender: $text"
     }
 
-    private fun show(uid: String, chat: Convo, updated: Long) {
-        val text = if (AppSettings.previews(this)) preview(uid, chat) else "New message"
+    private fun show(chatId: String, title: String, text: String, at: Long) {
         val open = PendingIntent.getActivity(
             this,
             0,
@@ -198,46 +263,16 @@ class MessageWatcher : Service() {
         )
         val note = Notification.Builder(this, MESSAGE_CHANNEL)
             .setSmallIcon(android.R.drawable.stat_notify_chat)
-            .setContentTitle(chat.title(uid))
+            .setContentTitle(title)
             .setContentText(text)
             .setStyle(Notification.BigTextStyle().bigText(text))
             .setContentIntent(open)
             .setAutoCancel(true)
-            .setWhen(updated)
+            .setWhen(at)
             .setShowWhen(true)
             .setCategory(Notification.CATEGORY_MESSAGE)
             .setColor(0xFFFFD60A.toInt())
             .build()
-        getSystemService(NotificationManager::class.java).notify(chat.id, 1, note)
-    }
-
-    companion object {
-        private const val MESSAGE_CHANNEL = "ambra_messages"
-        private const val WATCH_CHANNEL = "ambra_watch"
-        private const val WATCH_ID = 7001
-
-        /** Shows a sample notification so you can check alerts work on this phone. */
-        fun test(context: Context) {
-            val manager = context.getSystemService(NotificationManager::class.java)
-            manager.createNotificationChannel(
-                NotificationChannel(MESSAGE_CHANNEL, "Messages", NotificationManager.IMPORTANCE_HIGH)
-            )
-            val note = Notification.Builder(context, MESSAGE_CHANNEL)
-                .setSmallIcon(android.R.drawable.stat_notify_chat)
-                .setContentTitle("Ambra")
-                .setContentText("Notifications are working on this phone.")
-                .setAutoCancel(true)
-                .setColor(0xFFFFD60A.toInt())
-                .build()
-            manager.notify("test", 2, note)
-        }
-
-        /** Starts the watcher. Call this while Ambra is on screen and someone is signed in. */
-        fun start(context: Context) {
-            if (FirebaseAuth.getInstance().currentUser == null) return
-            runCatching {
-                context.startForegroundService(Intent(context, MessageWatcher::class.java))
-            }
-        }
+        getSystemService(NotificationManager::class.java).notify(chatId, 1, note)
     }
 }
