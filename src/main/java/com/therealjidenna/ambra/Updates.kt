@@ -9,6 +9,7 @@ import android.net.Uri
 import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -206,7 +207,6 @@ fun UpdatesScreen(me: Me, onBack: () -> Unit) {
 
     LaunchedEffect(docs) {
         val now = System.currentTimeMillis()
-        // Tidy up your own expired statuses.
         for (doc in docs) {
             val exp = doc.getLong("expiresAt") ?: 0L
             if (doc.getString("owner") == me.uid && exp in 1..now) runCatching { deleteStatusDoc(doc.id) }
@@ -297,18 +297,34 @@ fun UpdatesScreen(me: Me, onBack: () -> Unit) {
         scope.launch { runCatching { deleteStatusDoc(item.id) }.onFailure { note = "Could not delete the update." } }
     }
 
-    Column(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
-        Spacer(Modifier.height(8.dp))
+    Column(Modifier.fillMaxSize().background(Black).padding(horizontal = 20.dp)) {
+        Spacer(Modifier.height(10.dp))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            LinkButton("Back", onClick = onBack)
+            Box(
+                Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(Card)
+                    .border(BorderStroke(1.dp, Hairline), CircleShape)
+                    .tap(onBack),
+                contentAlignment = Alignment.Center
+            ) { Text("\u2039", color = Color.White, fontSize = 22.sp) }
             Spacer(Modifier.width(14.dp))
-            Text("Updates", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.ExtraBold)
+            Column {
+                Text("UPDATES", color = Grey, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 2.sp)
+                Text("Status", color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.ExtraBold)
+            }
         }
         Spacer(Modifier.height(16.dp))
 
         Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Card)
-                .tap { if (mine.isNotEmpty()) viewing = mine }.padding(14.dp),
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(22.dp))
+                .background(Card)
+                .border(BorderStroke(1.dp, Hairline), RoundedCornerShape(22.dp))
+                .tap { if (mine.isNotEmpty()) viewing = mine }
+                .padding(14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             StatusAvatar(me.name, if (mine.isNotEmpty()) Yellow else Grey)
@@ -321,38 +337,70 @@ fun UpdatesScreen(me: Me, onBack: () -> Unit) {
                 )
             }
         }
-        Spacer(Modifier.height(8.dp))
-        Row(Modifier.padding(horizontal = 4.dp), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-            LinkButton("Add text") { composing = true }
-            LinkButton("Add photo") { AppLock.expectReturn(); pickPhoto.launch("image/*") }
+        Spacer(Modifier.height(10.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Box(
+                Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(Card)
+                    .border(BorderStroke(1.dp, Hairline), RoundedCornerShape(18.dp))
+                    .tap { composing = true }
+                    .padding(vertical = 11.dp),
+                contentAlignment = Alignment.Center
+            ) { Text("Add text", color = Yellow, fontSize = 14.sp, fontWeight = FontWeight.SemiBold) }
+            Box(
+                Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(Card)
+                    .border(BorderStroke(1.dp, Hairline), RoundedCornerShape(18.dp))
+                    .tap { AppLock.expectReturn(); pickPhoto.launch("image/*") }
+                    .padding(vertical = 11.dp),
+                contentAlignment = Alignment.Center
+            ) { Text("Add photo", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold) }
         }
-        if (note.isNotEmpty()) Text(note, color = Yellow, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
+        if (note.isNotEmpty()) Text(note, color = Yellow, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
 
-        Spacer(Modifier.height(18.dp))
-        Text("Recent updates", color = Grey, fontSize = 13.sp)
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(20.dp))
+        Text("RECENT UPDATES", color = Grey, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 2.sp)
+        Spacer(Modifier.height(10.dp))
         if (others.isEmpty()) {
-            Text(
-                "No updates from your chats yet.", color = Grey, fontSize = 16.sp, textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth().padding(top = 36.dp)
-            )
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(Card)
+                    .border(BorderStroke(1.dp, Hairline), RoundedCornerShape(20.dp))
+                    .padding(28.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    "No updates from your chats yet.", color = Grey, fontSize = 15.sp, textAlign = TextAlign.Center
+                )
+            }
         } else {
-            LazyColumn(Modifier.weight(1f)) {
+            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(others, key = { it.first().owner }) { group ->
                     val latest = group.last()
                     val unseen = group.any { it.id !in seen }
                     Row(
-                        Modifier.fillMaxWidth().tap { viewing = group }.padding(vertical = 10.dp),
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(Card)
+                            .border(BorderStroke(1.dp, if (unseen) Yellow.copy(alpha = 0.4f) else Hairline), RoundedCornerShape(18.dp))
+                            .tap { viewing = group }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         StatusAvatar(latest.ownerName, if (unseen) Yellow else Grey)
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(latest.ownerName.ifBlank { latest.ownerUsername }, color = Color.White, fontSize = 17.sp, fontWeight = if (unseen) FontWeight.Bold else FontWeight.SemiBold)
-                            Text(timeLabel(latest.createdAt), color = Grey, fontSize = 13.sp)
+                            Text(latest.ownerName.ifBlank { latest.ownerUsername }, color = Color.White, fontSize = 16.sp, fontWeight = if (unseen) FontWeight.Bold else FontWeight.SemiBold)
+                            Text(timeLabel(latest.createdAt), color = Grey, fontSize = 12.sp)
                         }
                     }
-                    Line()
                 }
             }
         }
@@ -387,10 +435,22 @@ private fun TextStatusComposer(onCancel: () -> Unit, onPost: (String, Int) -> Un
         Box(Modifier.fillMaxSize().background(bg)) {
             Row(
                 Modifier.fillMaxWidth().statusBarsPadding().padding(16.dp),
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 LinkButton("Cancel", fg) { onCancel() }
-                LinkButton("Color", fg) { bgIndex = (bgIndex + 1) % STATUS_BACKGROUNDS.size }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    STATUS_BACKGROUNDS.forEachIndexed { idx, pair ->
+                        Box(
+                            Modifier
+                                .size(if (idx == bgIndex) 24.dp else 18.dp)
+                                .clip(CircleShape)
+                                .background(pair.first)
+                                .border(BorderStroke(1.5.dp, fg.copy(alpha = if (idx == bgIndex) 0.95f else 0.4f)), CircleShape)
+                                .tap { bgIndex = idx }
+                        )
+                    }
+                }
                 LinkButton("Post", fg) { if (text.isNotBlank()) onPost(text.trim(), bgIndex) }
             }
             Box(Modifier.align(Alignment.Center).padding(32.dp)) {
@@ -471,7 +531,6 @@ private fun StatusViewer(
                 }
             }
 
-            // Tap the left third to go back, the rest to go forward.
             Row(Modifier.fillMaxSize()) {
                 Box(Modifier.weight(1f).fillMaxHeight().tap { if (index > 0) index-- })
                 Box(Modifier.weight(2f).fillMaxHeight().tap { if (index < items.lastIndex) index++ else onClose() })
@@ -501,8 +560,12 @@ private fun StatusViewer(
 
             if (isMine) {
                 Column(
-                    Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Black.copy(alpha = 0.65f))
-                        .navigationBarsPadding().padding(horizontal = 20.dp, vertical = 10.dp)
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .background(Black.copy(alpha = 0.75f))
+                        .navigationBarsPadding()
+                        .padding(horizontal = 20.dp, vertical = 12.dp)
                 ) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         LinkButton("Seen by ${viewers.size}", Yellow) { showViewers = !showViewers }
