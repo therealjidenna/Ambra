@@ -13,6 +13,12 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.Path
+import androidx.compose.foundation.Canvas
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -637,6 +643,7 @@ private fun ChatListScreen(
     var foundPerson by remember { mutableStateOf<Person?>(null) }
     var filter by remember { mutableStateOf("All") }
     val searchFocus = remember { FocusRequester() }
+    var fieldView by rememberSaveable { mutableStateOf(true) }
 
     LaunchedEffect(me.uid) {
         val cachedChats = withContext(Dispatchers.IO) { LocalStore.loadChats(context, me.uid) }
@@ -812,16 +819,54 @@ private fun ChatListScreen(
         FabAction("\u2699", "Settings") { onSettings() }
     )
 
+    val chatActions: @Composable (Convo) -> Unit = { chat ->
+        val isPinned = chat.id in pinned
+        val isArchived = chat.id in archived
+        val isMuted = ChatPrefs.isMuted(context, me.uid, chat.id)
+        val isFavorite = chat.id in favorites
+        Column(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+                LinkButton(if (isPinned) "Unpin" else "Pin", Yellow) { ChatPrefs.setPinned(context, me.uid, chat.id, !isPinned); prefsTick++; actionChat = null }
+                LinkButton(if (isMuted) "Unmute" else "Mute", Yellow) { if (isMuted) { ChatPrefs.unmute(context, me.uid, chat.id); prefsTick++; actionChat = null } else muteChoiceFor = chat.id }
+                LinkButton(if (isArchived) "Unarchive" else "Archive", Yellow) { ChatPrefs.setArchived(context, me.uid, chat.id, !isArchived); prefsTick++; actionChat = null }
+                LinkButton("Delete", Red) { confirmDeleteChat = chat.id }
+                LinkButton("Close", Grey) { actionChat = null; muteChoiceFor = null; confirmDeleteChat = null }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+                LinkButton(if (isFavorite) "Remove favorite" else "Add to favorites", Yellow) { ChatPrefs.setFavorite(context, me.uid, chat.id, !isFavorite); prefsTick++; actionChat = null }
+            }
+            if (confirmDeleteChat == chat.id) {
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (chat.group) "Leave & remove group?" else "Delete this chat?", color = Color.White, fontSize = 13.sp)
+                    LinkButton("Confirm", Red) { deleteChat(chat) }
+                    LinkButton("Cancel", Grey) { confirmDeleteChat = null }
+                }
+            }
+            if (muteChoiceFor == chat.id) {
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(18.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Mute for:", color = Grey, fontSize = 13.sp)
+                    LinkButton("8 hours", Yellow) { applyMute(chat.id, 8 * 3_600_000L) }
+                    LinkButton("1 week", Yellow) { applyMute(chat.id, 7 * 86_400_000L) }
+                    LinkButton("Always", Yellow) { applyMute(chat.id, Long.MAX_VALUE) }
+                }
+            }
+        }
+    }
+
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
             Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 20.dp)) {
                 Spacer(Modifier.height(8.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Ambra", color = Color.White, fontSize = 34.sp, fontWeight = FontWeight.ExtraBold)
+                        Text("AMBRA", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 6.sp)
                         Spacer(Modifier.width(8.dp))
                         Box(Modifier.size(8.dp).clip(CircleShape).background(Yellow))
                     }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.tap { onSettings() }.clip(CircleShape).border(1.5.dp, Yellow, CircleShape).padding(3.dp)) { AvatarBadge(me.name, me.avatarB64, 34) }
                     Box {
                         Text("\u22EE", color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold, modifier = Modifier.tap { menuOpen = true }.padding(horizontal = 14.dp, vertical = 6.dp))
                         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }, containerColor = Card) {
@@ -830,6 +875,7 @@ private fun ChatListScreen(
                             DropdownMenuItem(text = { Text("Starred messages", color = Yellow, fontWeight = FontWeight.SemiBold) }, onClick = { menuOpen = false; onStarred() })
                             DropdownMenuItem(text = { Text("Settings", color = Yellow, fontWeight = FontWeight.SemiBold) }, onClick = { menuOpen = false; onSettings() })
                         }
+                    }
                     }
                 }
                 Spacer(Modifier.height(14.dp))
@@ -861,6 +907,19 @@ private fun ChatListScreen(
                         }
                     }
                 }
+                if (query.isEmpty() && filter == "All" && !showArchived && chats.isNotEmpty()) {
+                    Spacer(Modifier.height(14.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text(if (fieldView) "ACTIVE ORBIT" else "ALL CHATS", color = Grey, fontSize = 11.sp, fontWeight = FontWeight.Medium, letterSpacing = 2.sp)
+                        Row(Modifier.clip(RoundedCornerShape(20.dp)).background(Card).border(1.dp, Hairline, RoundedCornerShape(20.dp)).padding(3.dp)) {
+                            listOf(true to "Field", false to "Stream").forEach { (value, label) ->
+                                Box(Modifier.clip(RoundedCornerShape(16.dp)).background(if (fieldView == value) Segment else Color.Transparent).tap { fieldView = value; actionChat = null }.padding(horizontal = 14.dp, vertical = 5.dp)) {
+                                    Text(label, color = if (fieldView == value) Color.White else Grey, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                }
+                            }
+                        }
+                    }
+                }
                 Spacer(Modifier.height(12.dp))
                 val archivedCount = chats.count { it.id in archived }
                 if (query.isEmpty() && (archivedCount > 0 || showArchived)) {
@@ -869,8 +928,48 @@ private fun ChatListScreen(
                 if (visibleChats.isEmpty() && messageHits.isEmpty()) {
                     Text(if (query.isNotEmpty()) "Nothing found." else if (showArchived) "No archived chats." else if (filter != "All") "No $filter chats." else "No chats yet.", color = Grey, fontSize = 17.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 40.dp))
                 } else {
-                    LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 84.dp)) {
-                        items(visibleChats, key = { it.id }) { chat ->
+                    val orbit = if (fieldView && query.isEmpty() && filter == "All" && !showArchived) visibleChats.take(3) else emptyList()
+                    LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 110.dp)) {
+                        if (orbit.isNotEmpty()) item(key = "orbit") {
+                            val card: @Composable (Convo, Boolean, Modifier) -> Unit = { chat, hero, modifier ->
+                                val unread = chat.updatedAtMillis > (chat.lastReadMillis[me.uid] ?: 0L) && chat.lastSender.isNotEmpty() && chat.lastSender != me.uid
+                                val avatar = if (chat.group) "" else avatars[chat.other(me.uid)].orEmpty()
+                                val shape = RoundedCornerShape(26.dp)
+                                Column(
+                                    modifier.clip(shape).background(Card).border(1.dp, if (unread) Yellow.copy(alpha = 0.5f) else Hairline, shape)
+                                        .combinedClickable(
+                                            onClick = { if (actionChat == chat.id) actionChat = null else onOpen(chat) },
+                                            onLongClick = { actionChat = chat.id; muteChoiceFor = null; confirmDeleteChat = null }
+                                        ).padding(14.dp),
+                                    verticalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                        AvatarBadge(chat.title(me.uid), avatar, if (hero) 48 else 30)
+                                        if (unread) Box(Modifier.size(9.dp).clip(CircleShape).background(Yellow))
+                                        else Text(formatPreviewTime(chat.updatedAtMillis), color = Grey, fontSize = 11.sp, maxLines = 1)
+                                    }
+                                    Column {
+                                        Text(chat.title(me.uid), color = Color.White, fontSize = if (hero) 17.sp else 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Spacer(Modifier.height(3.dp))
+                                        Text(previews[chat.id] ?: "No messages yet", color = Grey, fontSize = if (hero) 13.sp else 11.sp, maxLines = if (hero) 3 else 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                            }
+                            Column {
+                                Row(Modifier.fillMaxWidth().height(228.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    card(orbit[0], true, Modifier.weight(7f).fillMaxHeight())
+                                    if (orbit.size > 1) Column(Modifier.weight(5f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        orbit.drop(1).forEach { card(it, false, Modifier.weight(1f).fillMaxWidth()) }
+                                    }
+                                }
+                                orbit.firstOrNull { it.id == actionChat }?.let { chatActions(it) }
+                                if (visibleChats.size > orbit.size) {
+                                    Spacer(Modifier.height(18.dp))
+                                    Text("RECENT CHATS", color = Grey, fontSize = 11.sp, fontWeight = FontWeight.Medium, letterSpacing = 2.sp)
+                                }
+                            }
+                        }
+                        items(visibleChats.drop(orbit.size), key = { it.id }) { chat ->
                             val lastRead = chat.lastReadMillis[me.uid] ?: 0L
                             val unread = chat.updatedAtMillis > lastRead && chat.lastSender.isNotEmpty() && chat.lastSender != me.uid
                             val previewText = previews[chat.id] ?: if (chat.group) "Group  •  ${chat.members.size} members" else "No messages yet"
@@ -901,41 +1000,7 @@ private fun ChatListScreen(
                                 if (unread) { Spacer(Modifier.width(10.dp)); Box(Modifier.size(9.dp).clip(CircleShape).background(Yellow)) }
                             }
 
-                            if (actionChat == chat.id) {
-                                val isPinned = chat.id in pinned
-                                val isArchived = chat.id in archived
-                                val isMuted = ChatPrefs.isMuted(context, me.uid, chat.id)
-                                val isFavorite = chat.id in favorites
-                                Column(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-                                        LinkButton(if (isPinned) "Unpin" else "Pin", Yellow) { ChatPrefs.setPinned(context, me.uid, chat.id, !isPinned); prefsTick++; actionChat = null }
-                                        LinkButton(if (isMuted) "Unmute" else "Mute", Yellow) { if (isMuted) { ChatPrefs.unmute(context, me.uid, chat.id); prefsTick++; actionChat = null } else muteChoiceFor = chat.id }
-                                        LinkButton(if (isArchived) "Unarchive" else "Archive", Yellow) { ChatPrefs.setArchived(context, me.uid, chat.id, !isArchived); prefsTick++; actionChat = null }
-                                        LinkButton("Delete", Red) { confirmDeleteChat = chat.id }
-                                        LinkButton("Close", Grey) { actionChat = null; muteChoiceFor = null; confirmDeleteChat = null }
-                                    }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-                                        LinkButton(if (isFavorite) "Remove favorite" else "Add to favorites", Yellow) { ChatPrefs.setFavorite(context, me.uid, chat.id, !isFavorite); prefsTick++; actionChat = null }
-                                    }
-                                    if (confirmDeleteChat == chat.id) {
-                                        Spacer(Modifier.height(6.dp))
-                                        Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                                            Text(if (chat.group) "Leave & remove group?" else "Delete this chat?", color = Color.White, fontSize = 13.sp)
-                                            LinkButton("Confirm", Red) { deleteChat(chat) }
-                                            LinkButton("Cancel", Grey) { confirmDeleteChat = null }
-                                        }
-                                    }
-                                    if (muteChoiceFor == chat.id) {
-                                        Spacer(Modifier.height(6.dp))
-                                        Row(horizontalArrangement = Arrangement.spacedBy(18.dp), verticalAlignment = Alignment.CenterVertically) {
-                                            Text("Mute for:", color = Grey, fontSize = 13.sp)
-                                            LinkButton("8 hours", Yellow) { applyMute(chat.id, 8 * 3_600_000L) }
-                                            LinkButton("1 week", Yellow) { applyMute(chat.id, 7 * 86_400_000L) }
-                                            LinkButton("Always", Yellow) { applyMute(chat.id, Long.MAX_VALUE) }
-                                        }
-                                    }
-                                }
-                            }
+                            if (actionChat == chat.id) chatActions(chat)
                             Line()
                         }
                         if (messageHits.isNotEmpty()) {
@@ -951,25 +1016,60 @@ private fun ChatListScreen(
                     }
                 }
             }
-            Line()
-            Row(Modifier.fillMaxWidth().background(Black).padding(top = 8.dp, bottom = 6.dp)) {
-                BottomTab("\uD83D\uDCAC", "Chats", true, Modifier.weight(1f)) {}
-                BottomTab("\u25CE", "Updates", false, Modifier.weight(1f)) { onUpdates() }
-                BottomTab("\uD83D\uDCE1", "Bluetooth", false, Modifier.weight(1f)) { onBluetooth() }
-                BottomTab("\uD83D\uDCDE", "Calls", false, Modifier.weight(1f)) { Toast.makeText(context, "Calls are coming soon.", Toast.LENGTH_SHORT).show() }
-            }
         }
-        FabMenu(fabActions, Modifier.fillMaxSize(), bottomOffset = 88.dp)
+        Row(
+            Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp).clip(RoundedCornerShape(36.dp))
+                .background(Card).border(1.dp, Hairline, RoundedCornerShape(36.dp)).padding(horizontal = 8.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            DockItem(DockIcon.CHATS, "Chats", true) {}
+            DockItem(DockIcon.UPDATES, "Updates", false) { onUpdates() }
+            Spacer(Modifier.width(68.dp))
+            DockItem(DockIcon.BLUETOOTH, "Bluetooth", false) { onBluetooth() }
+            DockItem(DockIcon.CALLS, "Calls", false) { Toast.makeText(context, "Calls are coming soon.", Toast.LENGTH_SHORT).show() }
+        }
+        FabMenu(fabActions, Modifier.fillMaxSize(), bottomOffset = 16.dp, centered = true)
     }
 }
 
+private enum class DockIcon { CHATS, UPDATES, BLUETOOTH, CALLS }
+
 @Composable
-private fun BottomTab(icon: String, label: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    Column(modifier.tap(onClick).padding(vertical = 2.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(Modifier.clip(RoundedCornerShape(16.dp)).background(if (selected) Yellow.copy(alpha = 0.25f) else Color.Transparent).padding(horizontal = 20.dp, vertical = 4.dp)) {
-            Text(icon, fontSize = 20.sp, color = if (selected) Yellow else Grey)
+private fun DockItem(icon: DockIcon, label: String, selected: Boolean, onClick: () -> Unit) {
+    Column(
+        Modifier.width(62.dp).height(52.dp).clip(RoundedCornerShape(26.dp))
+            .background(if (selected) Segment else Color.Transparent).tap(onClick),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        val tint = if (selected) Yellow else Grey
+        Canvas(Modifier.size(22.dp)) {
+            val w = size.width
+            val line = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+            fun path(build: Path.() -> Unit) = drawPath(Path().apply(build), tint, style = line)
+            when (icon) {
+                DockIcon.CHATS -> {
+                    drawCircle(tint, radius = w * 0.42f, style = line)
+                    path { moveTo(w * 0.2f, w * 0.78f); lineTo(w * 0.08f, w * 0.94f); lineTo(w * 0.38f, w * 0.89f) }
+                }
+                DockIcon.UPDATES -> {
+                    drawCircle(tint, radius = w * 0.42f, style = line)
+                    drawCircle(tint, radius = w * 0.16f)
+                }
+                DockIcon.BLUETOOTH -> path {
+                    moveTo(w * 0.25f, w * 0.3f); lineTo(w * 0.75f, w * 0.7f); lineTo(w * 0.5f, w * 0.94f)
+                    lineTo(w * 0.5f, w * 0.06f); lineTo(w * 0.75f, w * 0.3f); lineTo(w * 0.25f, w * 0.7f)
+                }
+                DockIcon.CALLS -> path {
+                    moveTo(w * 0.14f, w * 0.14f); lineTo(w * 0.34f, w * 0.1f); lineTo(w * 0.45f, w * 0.34f)
+                    lineTo(w * 0.33f, w * 0.44f); quadraticBezierTo(w * 0.42f, w * 0.63f, w * 0.57f, w * 0.68f)
+                    lineTo(w * 0.67f, w * 0.56f); lineTo(w * 0.9f, w * 0.66f); lineTo(w * 0.87f, w * 0.87f)
+                    quadraticBezierTo(w * 0.2f, w * 0.94f, w * 0.14f, w * 0.14f); close()
+                }
+            }
         }
-        Text(label, fontSize = 12.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium, color = if (selected) Color.White else Grey)
+        Spacer(Modifier.height(2.dp))
+        Text(label, color = if (selected) Color.White else Grey, fontSize = 10.sp, maxLines = 1)
     }
 }
 
