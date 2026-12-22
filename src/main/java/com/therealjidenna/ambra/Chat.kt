@@ -255,7 +255,7 @@ private fun packDoc(name: String, data: ByteArray): ByteArray {
     return out.toByteArray()
 }
 
-private fun unpackDocName(bytes: ByteArray): String =
+internal fun unpackDocName(bytes: ByteArray): String =
     runCatching { java.io.DataInputStream(ByteArrayInputStream(bytes)).readUTF() }.getOrDefault("Document")
 
 private fun unpackDocData(bytes: ByteArray): ByteArray? = runCatching {
