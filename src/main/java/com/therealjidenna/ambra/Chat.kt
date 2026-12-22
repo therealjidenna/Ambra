@@ -577,7 +577,6 @@ private fun CmpRecordingStrip(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun HeaderCircle(symbol: String, size: Int, onClick: () -> Unit) {
     Box(Modifier.size(36.dp).clip(CircleShape).background(Segment).tap(onClick), contentAlignment = Alignment.Center) {
@@ -606,6 +605,7 @@ private fun VoiceRow(playing: Boolean, speed: Float, onPlay: () -> Unit, onSpeed
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
     val context = LocalContext.current
