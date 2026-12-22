@@ -253,7 +253,8 @@ fun FabMenu(
     actions: List<FabAction>,
     modifier: Modifier = Modifier,
     bottomOffset: Dp = 16.dp,
-    endOffset: Dp = 20.dp
+    endOffset: Dp = 20.dp,
+    centered: Boolean = false
 ) {
     var open by remember { mutableStateOf(false) }
     BackHandler(enabled = open) { open = false }
@@ -272,8 +273,8 @@ fun FabMenu(
 
         Column(
             Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = endOffset + 8.dp, bottom = bottomOffset + 56.dp + 14.dp),
+                .align(if (centered) Alignment.BottomCenter else Alignment.BottomEnd)
+                .padding(end = if (centered) 0.dp else endOffset + 8.dp, bottom = bottomOffset + 56.dp + 14.dp),
             horizontalAlignment = Alignment.End,
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
@@ -311,20 +312,22 @@ fun FabMenu(
 
         Box(
             Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = endOffset, bottom = bottomOffset)
+                .align(if (centered) Alignment.BottomCenter else Alignment.BottomEnd)
+                .padding(end = if (centered) 0.dp else endOffset, bottom = bottomOffset)
                 .size(56.dp)
                 .graphicsLayer { scaleX = grow; scaleY = grow }
                 .clip(CircleShape)
-                .background(Yellow)
+                .background(if (centered) Black else Yellow)
+                .border(2.dp, Yellow, CircleShape)
                 .tap { open = !open },
             contentAlignment = Alignment.Center
         ) {
+            val plus = if (centered) Yellow else Black
             Canvas(Modifier.size(24.dp).graphicsLayer { rotationZ = turn }) {
                 val edge = 2.dp.toPx()
                 val stroke = 2.8.dp.toPx()
-                drawLine(Black, Offset(size.width / 2f, edge), Offset(size.width / 2f, size.height - edge), strokeWidth = stroke, cap = StrokeCap.Round)
-                drawLine(Black, Offset(edge, size.height / 2f), Offset(size.width - edge, size.height / 2f), strokeWidth = stroke, cap = StrokeCap.Round)
+                drawLine(plus, Offset(size.width / 2f, edge), Offset(size.width / 2f, size.height - edge), strokeWidth = stroke, cap = StrokeCap.Round)
+                drawLine(plus, Offset(edge, size.height / 2f), Offset(size.width - edge, size.height / 2f), strokeWidth = stroke, cap = StrokeCap.Round)
             }
         }
     }
