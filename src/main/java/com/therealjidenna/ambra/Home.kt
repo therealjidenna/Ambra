@@ -12,6 +12,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -224,7 +225,7 @@ private fun AvatarBadge(label: String, avatarB64: String, sizeDp: Int = 42, zoom
             modifier = Modifier.size(sizeDp.dp).clip(CircleShape).then(if (zoomable) Modifier.tap { viewing = true } else Modifier)
         )
     } else {
-        Box(Modifier.size(sizeDp.dp).clip(CircleShape).background(Segment), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(sizeDp.dp).clip(CircleShape).background(Card).border(1.dp, Hairline, CircleShape), contentAlignment = Alignment.Center) {
             Text(initial, color = Yellow, fontSize = (sizeDp * 0.42f).sp, fontWeight = FontWeight.Bold)
         }
     }
@@ -816,7 +817,11 @@ private fun ChatListScreen(
             Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 20.dp)) {
                 Spacer(Modifier.height(8.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("Ambra", color = Color.White, fontSize = 34.sp, fontWeight = FontWeight.ExtraBold)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Ambra", color = Color.White, fontSize = 34.sp, fontWeight = FontWeight.ExtraBold)
+                        Spacer(Modifier.width(8.dp))
+                        Box(Modifier.size(8.dp).clip(CircleShape).background(Yellow))
+                    }
                     Box {
                         Text("\u22EE", color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold, modifier = Modifier.tap { menuOpen = true }.padding(horizontal = 14.dp, vertical = 6.dp))
                         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }, containerColor = Card) {
@@ -833,7 +838,7 @@ private fun ChatListScreen(
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("All", "Unread", "Favorites", "Groups").forEach { label ->
                         val on = filter == label
-                        Box(Modifier.clip(RoundedCornerShape(18.dp)).background(if (on) Yellow else Card).tap { filter = label; actionChat = null }.padding(horizontal = 14.dp, vertical = 7.dp)) {
+                        Box(Modifier.clip(RoundedCornerShape(18.dp)).background(if (on) Yellow else Card).border(1.dp, if (on) Yellow else Hairline, RoundedCornerShape(18.dp)).tap { filter = label; actionChat = null }.padding(horizontal = 14.dp, vertical = 7.dp)) {
                             Text(label, color = if (on) Black else Color.White, fontSize = 14.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Medium)
                         }
                     }
@@ -846,10 +851,10 @@ private fun ChatListScreen(
                     }
                 }
                 if (suggestions.isNotEmpty() && query.isEmpty()) {
-                    Spacer(Modifier.height(6.dp)); Text("People on Ambra", color = Grey, fontSize = 13.sp); Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(6.dp)); Text("PEOPLE ON AMBRA", color = Grey, fontSize = 11.sp, fontWeight = FontWeight.Medium, letterSpacing = 2.sp); Spacer(Modifier.height(8.dp))
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(suggestions, key = { it.uid }) { person ->
-                            Column(Modifier.clip(RoundedCornerShape(12.dp)).background(Card).tap { openDirectWith(person) }.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                            Column(Modifier.clip(RoundedCornerShape(20.dp)).background(Card).border(1.dp, Hairline, RoundedCornerShape(20.dp)).tap { openDirectWith(person) }.padding(horizontal = 12.dp, vertical = 8.dp)) {
                                 Text(person.name, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                                 Text("@${person.username}", color = Yellow, fontSize = 12.sp)
                             }
@@ -1241,7 +1246,7 @@ private fun AccountScreen(auth: FirebaseAuth, user: FirebaseUser, me: Me, onProf
         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Card).padding(3.dp)) {
             StorageMode.entries.forEach { mode ->
                 val on = mode == storageMode
-                Box(Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).background(if (on) Yellow else Card).tap { storageMode = mode; LocalStore.setMode(context, me.uid, mode); clearedNote = "" }.padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
+                Box(Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).background(if (on) Yellow else Card).border(1.dp, if (on) Yellow else Hairline, RoundedCornerShape(8.dp)).tap { storageMode = mode; LocalStore.setMode(context, me.uid, mode); clearedNote = "" }.padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
                     Text(mode.title, color = if (on) Black else Color.White, fontWeight = FontWeight.SemiBold)
                 }
             }
