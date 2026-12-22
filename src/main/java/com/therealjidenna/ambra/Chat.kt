@@ -579,6 +579,34 @@ private fun CmpRecordingStrip(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
+private fun HeaderCircle(symbol: String, size: Int, onClick: () -> Unit) {
+    Box(Modifier.size(36.dp).clip(CircleShape).background(Segment).tap(onClick), contentAlignment = Alignment.Center) {
+        Text(symbol, color = Color.White, fontSize = size.sp)
+    }
+}
+
+@Composable
+private fun VoiceRow(playing: Boolean, speed: Float, onPlay: () -> Unit, onSpeed: () -> Unit) {
+    Row(Modifier.width(220.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(36.dp).clip(CircleShape).background(Yellow).tap(onPlay), contentAlignment = Alignment.Center) {
+            Text(if (playing) "\u25A0" else "\u25B6", color = Black, fontSize = 14.sp)
+        }
+        Spacer(Modifier.width(10.dp))
+        Row(Modifier.weight(1f).height(28.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            listOf(35, 70, 50, 95, 60, 80, 40, 85, 60, 45, 75, 50, 30, 65).forEachIndexed { i, h ->
+                Box(Modifier.width(3.dp).fillMaxHeight(h / 100f).clip(RoundedCornerShape(2.dp)).background(if (playing || i < 7) Yellow else Segment))
+            }
+        }
+        Spacer(Modifier.width(8.dp))
+        Text(
+            (if (speed == 1.5f) "1.5" else speed.toInt().toString()) + "x",
+            color = Color.White, fontSize = 11.sp,
+            modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(Black).tap(onSpeed).padding(horizontal = 6.dp, vertical = 3.dp)
+        )
+    }
+}
+
+@Composable
 fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -658,6 +686,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
     var recordFile by remember { mutableStateOf<File?>(null) }
     var playingMsgId by remember { mutableStateOf<String?>(null) }
     var player by remember { mutableStateOf<MediaPlayer?>(null) }
+    var voiceSpeed by remember { mutableStateOf(1f) }
     var recordMillis by remember { mutableStateOf(0L) }
     var slideDx by remember { mutableStateOf(0f) }
     var slideDy by remember { mutableStateOf(0f) }
@@ -756,6 +785,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                 setDataSource(temp.absolutePath)
                 prepare()
                 start()
+                runCatching { if (voiceSpeed != 1f) playbackParams = playbackParams.setSpeed(voiceSpeed) }
                 setOnCompletionListener {
                     runCatching { release() }
                     runCatching { temp.delete() }
@@ -1248,10 +1278,10 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
     LaunchedEffect(messages.size) {
         if (messages.isNotEmpty()) {
             if (!firstScrollDone) {
-                listState.scrollToItem(messages.size - 1)
+                listState.scrollToItem(messages.size)
                 firstScrollDone = true
             } else {
-                listState.animateScrollToItem(messages.size - 1)
+                listState.animateScrollToItem(messages.size)
             }
         }
     }
@@ -1573,11 +1603,15 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
     }
 
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp).clip(RoundedCornerShape(32.dp)).background(Card).border(1.dp, Hairline, RoundedCornerShape(32.dp)).padding(horizontal = 18.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            LinkButton("Back", onClick = onBack)
+        Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp).clip(RoundedCornerShape(32.dp)).background(Card).border(1.dp, Hairline, RoundedCornerShape(32.dp)).padding(horizontal = 8.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            HeaderCircle("\u2039", 26, onBack)
+            Spacer(Modifier.width(10.dp))
+            Box(Modifier.size(36.dp).clip(CircleShape).background(Black).border(1.dp, Hairline, CircleShape), contentAlignment = Alignment.Center) {
+                Text(chat.title(me.uid).trim().firstOrNull()?.uppercaseChar()?.toString() ?: "?", color = Yellow, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            }
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
-                Text(chat.title(me.uid), color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                Text(chat.title(me.uid), color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 val sub = buildString {
                     if (typingLabel.isNotEmpty()) append(typingLabel)
                     else if (chat.group) append("Group  •  ${chat.members.size} members")
@@ -1586,12 +1620,12 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                     if (typingLabel.isEmpty() && presenceLabel.isNotEmpty()) append("  •  $presenceLabel")
                     if (chat.disappearSeconds > 0L) append("  •  ${disappearLabel(chat.disappearSeconds)}")
                 }
-                Text(sub, color = if (typingLabel.isNotEmpty() || chat.disappearSeconds > 0L || presenceLabel == "online") Yellow else Grey, fontSize = 13.sp)
+                Text(sub, color = if (typingLabel.isNotEmpty() || chat.disappearSeconds > 0L || presenceLabel == "online") Yellow else Grey, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            LinkButton("Notes") { notesOpen = !notesOpen }
+            HeaderCircle("\u270E", 17) { notesOpen = !notesOpen }
             if (chat.group || otherUid.isNotEmpty()) {
-                Spacer(Modifier.width(12.dp))
-                LinkButton("More") { confirmLeave = false; confirmBlock = false; renamingGroup = false; addingMember = false; menuOpen = !menuOpen }
+                Spacer(Modifier.width(6.dp))
+                HeaderCircle("\u22EE", 20) { confirmLeave = false; confirmBlock = false; renamingGroup = false; addingMember = false; menuOpen = !menuOpen }
             }
         }
 
@@ -1812,6 +1846,11 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
         }
 
         LazyColumn(state = listState, modifier = Modifier.weight(1f).fillMaxWidth().background(WALLPAPERS[wallpaper].second).padding(horizontal = 16.dp), contentPadding = PaddingValues(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            item(key = "lock-pill") {
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Text("\uD83D\uDD12  END-TO-END ENCRYPTED", color = Grey, fontSize = 10.sp, letterSpacing = 1.sp, modifier = Modifier.clip(RoundedCornerShape(14.dp)).background(Card).border(1.dp, Hairline, RoundedCornerShape(14.dp)).padding(horizontal = 12.dp, vertical = 6.dp))
+                }
+            }
             items(shownMessages, key = { it.id }) { msg ->
                 val mine = msg.from == me.uid
                 val senderName = if (chat.group && !mine) chat.names[msg.from] ?: chat.usernames[msg.from] ?: "Member" else ""
@@ -1847,7 +1886,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                                     Image(bitmap = bmp.asImageBitmap(), contentDescription = "Photo", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp).clip(RoundedCornerShape(12.dp)))
                                 }
                                 if (msg.kind == "audio") {
-                                    Text(if (playingMsgId == msg.id) "Stop voice note" else "Play voice note", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                    VoiceRow(playingMsgId == msg.id, voiceSpeed, { playAudio(msg) }) { voiceSpeed = if (voiceSpeed == 1f) 1.5f else if (voiceSpeed == 1.5f) 2f else 1f; player?.let { p -> runCatching { if (p.isPlaying) p.playbackParams = p.playbackParams.setSpeed(voiceSpeed) } } }
                                 } else if (msg.kind == "poll") {
                                     val pollLines = msg.text.split("\n")
                                     val myVote = msg.reactions[me.uid]
@@ -1873,15 +1912,19 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                                 }
                                 if (msg.id in starredIds) Text("★", color = Yellow, fontSize = 11.sp)
                                 if (msg.edited) Text("edited", color = Grey, fontSize = 11.sp, modifier = Modifier.padding(top = 2.dp))
-                                if (mine) {
-                                    val state = tickState(chat, me.uid, atMap[msg.id] ?: 0L, AppSettings.readReceipts(context))
-                                    Text(
-                                        when (state) { 0 -> "\u25F7"; 1 -> "\u2713"; else -> "\u2713\u2713" },
-                                        color = if (state == 3) Yellow else Grey,
-                                        fontSize = 12.sp, fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.align(Alignment.End).padding(top = 2.dp)
-                                    )
-                                }
+                            }
+                        }
+                        Row(Modifier.padding(top = 3.dp, start = 4.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            val sentAt = atMap[msg.id] ?: 0L
+                            if (sentAt > 0L) Text(java.text.SimpleDateFormat("h:mm a", java.util.Locale.getDefault()).format(java.util.Date(sentAt)), color = Grey, fontSize = 10.sp)
+                            if (mine) {
+                                val state = tickState(chat, me.uid, sentAt, AppSettings.readReceipts(context))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    when (state) { 0 -> "\u25F7"; 1 -> "\u2713"; else -> "\u2713\u2713" },
+                                    color = if (state == 3) Yellow else Grey,
+                                    fontSize = 11.sp, fontWeight = FontWeight.Bold
+                                )
                             }
                         }
                         if (msg.reactions.isNotEmpty() && msg.kind != "poll") {
