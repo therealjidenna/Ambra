@@ -3,18 +3,20 @@ package com.therealjidenna.ambra
 import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -29,21 +31,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -54,7 +55,7 @@ enum class ThemePreset(
     val card: Color,
     val segment: Color
 ) {
-    AMBRA_GOLD("Ambra Gold", Color(0xFFFFD60A), Color(0xFF121214), Color(0xFF232329)),
+    AMBRA_GOLD("Ambra Gold", Color(0xFFF5C400), Color(0xFF0E0F12), Color(0xFF1B1C22)),
     EMERALD("Emerald", Color(0xFF30D158), Color(0xFF14211A), Color(0xFF1E3328)),
     COBALT("Cobalt", Color(0xFF0A84FF), Color(0xFF141C26), Color(0xFF1E2B3A)),
     CRIMSON("Crimson", Color(0xFFFF453A), Color(0xFF241618), Color(0xFF362023)),
@@ -71,7 +72,7 @@ enum class ThemePreset(
 val Black = Color(0xFF000000)
 val Grey = Color(0xFF8E8E93)
 val Red = Color(0xFFFF453A)
-val Hairline = Color(0x1AFFFFFF)
+val Hairline = Color(0x1EFFFFFF)
 
 var Card by mutableStateOf(ThemePreset.AMBRA_GOLD.card)
 var Segment by mutableStateOf(ThemePreset.AMBRA_GOLD.segment)
@@ -116,7 +117,8 @@ fun Title(text: String) {
         text = text,
         color = Color.White,
         fontSize = 30.sp,
-        fontWeight = FontWeight.Bold
+        fontWeight = FontWeight.Bold,
+        letterSpacing = (-0.6).sp
     )
 }
 
@@ -126,7 +128,8 @@ fun Subtitle(text: String) {
         Text(
             text = text,
             color = Grey,
-            fontSize = 15.sp
+            fontSize = 15.sp,
+            lineHeight = 20.sp
         )
     }
 }
@@ -138,7 +141,7 @@ fun Group(content: @Composable ColumnScope.() -> Unit) {
             .fillMaxWidth()
             .clip(RoundedCornerShape(20.dp))
             .background(Card)
-            .border(1.dp, Hairline, RoundedCornerShape(20.dp))
+            .border(BorderStroke(1.dp, Hairline), RoundedCornerShape(20.dp))
             .padding(horizontal = 8.dp, vertical = 6.dp),
         content = content
     )
@@ -178,7 +181,7 @@ fun Field(
     )
 }
 
-/** Slim WhatsApp-style search bar: one line, pill shape, magnifier on the left. */
+/** Slim Ambra command search bar: one line, pill shape, magnifier on the left. */
 @Composable
 fun SearchField(
     value: String,
@@ -187,13 +190,14 @@ fun SearchField(
     placeholder: String = "Search",
     focusRequester: FocusRequester? = null
 ) {
+    val borderColor = if (value.isNotEmpty()) Yellow.copy(alpha = 0.45f) else Hairline
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(40.dp)
-            .clip(RoundedCornerShape(20.dp))
+            .height(42.dp)
+            .clip(RoundedCornerShape(21.dp))
             .background(Card)
-            .border(1.dp, Hairline, RoundedCornerShape(20.dp))
+            .border(BorderStroke(1.dp, borderColor), RoundedCornerShape(21.dp))
             .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -201,13 +205,13 @@ fun SearchField(
             val stroke = 2.dp.toPx()
             val r = size.width * 0.32f
             drawCircle(
-                color = Grey,
+                color = if (value.isNotEmpty()) Yellow else Grey,
                 radius = r,
                 center = Offset(size.width * 0.42f, size.height * 0.42f),
                 style = Stroke(width = stroke)
             )
             drawLine(
-                color = Grey,
+                color = if (value.isNotEmpty()) Yellow else Grey,
                 start = Offset(size.width * 0.66f, size.height * 0.66f),
                 end = Offset(size.width * 0.94f, size.height * 0.94f),
                 strokeWidth = stroke,
@@ -221,7 +225,9 @@ fun SearchField(
             singleLine = true,
             textStyle = TextStyle(color = Color.White, fontSize = 16.sp),
             cursorBrush = SolidColor(Yellow),
-            modifier = Modifier.weight(1f).then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier),
+            modifier = Modifier
+                .weight(1f)
+                .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier),
             decorationBox = { inner ->
                 Box(contentAlignment = Alignment.CenterStart) {
                     if (value.isEmpty()) {
@@ -266,7 +272,7 @@ fun FabMenu(
             Box(
                 Modifier
                     .fillMaxSize()
-                    .background(Black.copy(alpha = 0.6f))
+                    .background(Black.copy(alpha = 0.68f))
                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { open = false }
             )
         }
@@ -276,7 +282,7 @@ fun FabMenu(
                 .align(if (centered) Alignment.BottomCenter else Alignment.BottomEnd)
                 .padding(end = if (centered) 0.dp else endOffset + 8.dp, bottom = bottomOffset + 56.dp + 14.dp),
             horizontalAlignment = Alignment.End,
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             actions.forEachIndexed { index, action ->
                 val delay = (actions.size - 1 - index) * 20
@@ -296,13 +302,21 @@ fun FabMenu(
                                 .height(40.dp)
                                 .clip(RoundedCornerShape(20.dp))
                                 .background(Card)
+                                .border(BorderStroke(1.dp, Hairline), RoundedCornerShape(20.dp))
                                 .padding(horizontal = 16.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(action.label, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                         }
                         Spacer(Modifier.width(10.dp))
-                        Box(Modifier.size(40.dp).clip(CircleShape).background(Segment), contentAlignment = Alignment.Center) {
+                        Box(
+                            Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(Segment)
+                                .border(BorderStroke(1.dp, Yellow.copy(alpha = 0.35f)), CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
                             Text(action.icon, color = Yellow, fontSize = 18.sp)
                         }
                     }
@@ -318,7 +332,7 @@ fun FabMenu(
                 .graphicsLayer { scaleX = grow; scaleY = grow }
                 .clip(CircleShape)
                 .background(if (centered) Black else Yellow)
-                .border(2.dp, Yellow, CircleShape)
+                .border(2.dp, if (open) Color.White else Yellow, CircleShape)
                 .tap { open = !open },
             contentAlignment = Alignment.Center
         ) {
@@ -377,6 +391,10 @@ fun PrimaryButton(text: String, enabled: Boolean, onClick: () -> Unit) {
             .fillMaxWidth()
             .clip(RoundedCornerShape(26.dp))
             .background(if (enabled) Yellow else Segment)
+            .border(
+                BorderStroke(1.dp, if (enabled) Yellow.copy(alpha = 0.8f) else Hairline),
+                RoundedCornerShape(26.dp)
+            )
             .then(if (enabled) Modifier.tap(onClick) else Modifier)
             .padding(vertical = 14.dp),
         contentAlignment = Alignment.Center
@@ -409,6 +427,6 @@ fun Line() {
         modifier = Modifier
             .fillMaxWidth()
             .height(1.dp)
-            .background(Color(0x0FFFFFFF))
+            .background(Color(0x14FFFFFF))
     )
 }
