@@ -13,6 +13,13 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.clickable
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.StrokeCap
@@ -522,6 +529,7 @@ fun HomeScreen(auth: FirebaseAuth, user: FirebaseUser, onSignedOut: () -> Unit) 
     var showStarred by remember { mutableStateOf(false) }
     var showBroadcast by remember { mutableStateOf(false) }
     var showNewChat by remember { mutableStateOf(false) }
+    var showMyProfile by remember { mutableStateOf(false) }
     var adminUser by remember { mutableStateOf(false) }
     LaunchedEffect(user.uid) { adminUser = isAdmin(user.uid) }
 
@@ -614,7 +622,11 @@ fun HomeScreen(auth: FirebaseAuth, user: FirebaseUser, onSignedOut: () -> Unit) 
         showAccount -> { BackHandler { showAccount = false }; AccountScreen(auth, user, current, { updated -> me = updated; LocalStore.saveMe(context, updated) }, { showAccount = false }, onSignedOut) { showAdmin = true } }
         showStarred -> { BackHandler { showStarred = false }; StarredScreen(current, { showStarred = false }) { showStarred = false; showSettings = false; open = it } }
         showSettings -> { BackHandler { showSettings = false }; SettingsScreen(current, adminUser, { showSettings = false }, { showAccount = true }, { showStarred = true }) { showAdmin = true } }
-        else -> ChatListScreen(current, { showSettings = true }, { showBluetooth = true }, { showUpdates = true }, { newGroup = true }, { showNewChat = true }, { showBroadcast = true }, { showStarred = true }, { profileChat = it }) { open = it }
+        showMyProfile -> {
+            BackHandler { showMyProfile = false }
+            MyProfileScreen(current, adminUser, { showMyProfile = false }, { showSettings = true }, { showAccount = true }, { showAdmin = true }) { updated -> me = updated; LocalStore.saveMe(context, updated) }
+        }
+        else -> ChatListScreen(current, { showSettings = true }, { showMyProfile = true }, { showBluetooth = true }, { showUpdates = true }, { newGroup = true }, { showNewChat = true }, { showBroadcast = true }, { showStarred = true }, { profileChat = it }) { open = it }
     }
 }
 
@@ -623,6 +635,7 @@ fun HomeScreen(auth: FirebaseAuth, user: FirebaseUser, onSignedOut: () -> Unit) 
 private fun ChatListScreen(
     me: Me,
     onSettings: () -> Unit,
+    onMyProfile: () -> Unit,
     onBluetooth: () -> Unit,
     onUpdates: () -> Unit,
     onNewGroup: () -> Unit,
@@ -637,7 +650,6 @@ private fun ChatListScreen(
     var chats by remember(me.uid) { mutableStateOf(listOf<Convo>()) }
     var previews by remember { mutableStateOf(mapOf<String, String>()) }
     var avatars by remember(me.uid) { mutableStateOf(mapOf<String, String>()) }
-    var suggestions by remember { mutableStateOf(listOf<Person>()) }
     val scope = rememberCoroutineScope()
     var chatSearch by remember { mutableStateOf("") }
     var prefsTick by remember { mutableStateOf(0) }
@@ -745,20 +757,6 @@ private fun ChatListScreen(
         onDispose { listener.remove() }
     }
 
-    LaunchedEffect(me.uid) {
-        runCatching {
-            val snap = db().collection("users").limit(25).get().await()
-            val existingPeers = chats.filterNot { it.group }.map { it.other(me.uid) }.toSet()
-            suggestions = snap.documents.mapNotNull { doc ->
-                val uid = doc.id
-                if (uid == me.uid || uid in existingPeers) return@mapNotNull null
-                val uname = doc.getString("username").orEmpty()
-                val disp = doc.getString("name").orEmpty().ifBlank { uname }
-                if (uname.isBlank()) null else Person(uid, uname, disp)
-            }.take(12)
-        }
-    }
-
     LaunchedEffect(chats, me.uid, me.avatarB64) {
         val otherUids = chats.filterNot { it.group }.map { it.other(me.uid) }.filter { it.isNotEmpty() }.distinct()
         val merged = LinkedHashMap(avatars)
@@ -791,6 +789,7 @@ private fun ChatListScreen(
         }
     }
 
+    var searchOpen by rememberSaveable { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
     var previewChat by remember { mutableStateOf<Convo?>(null) }
 
@@ -872,39 +871,15 @@ private fun ChatListScreen(
                         Box(Modifier.size(8.dp).clip(CircleShape).background(Yellow))
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.tap { onSettings() }.clip(CircleShape).border(1.5.dp, Yellow, CircleShape).padding(3.dp)) { AvatarBadge(me.name, me.avatarB64, 34) }
-                    Box {
-                        Text("\u22EE", color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold, modifier = Modifier.tap { menuOpen = true }.padding(horizontal = 14.dp, vertical = 6.dp))
-                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }, containerColor = Card) {
-                            DropdownMenuItem(text = { Text("New group", color = Yellow, fontWeight = FontWeight.SemiBold) }, onClick = { menuOpen = false; onNewGroup() })
-                            DropdownMenuItem(text = { Text("New broadcast", color = Yellow, fontWeight = FontWeight.SemiBold) }, onClick = { menuOpen = false; onBroadcast() })
-                            DropdownMenuItem(text = { Text("Starred messages", color = Yellow, fontWeight = FontWeight.SemiBold) }, onClick = { menuOpen = false; onStarred() })
-                            DropdownMenuItem(text = { Text("Settings", color = Yellow, fontWeight = FontWeight.SemiBold) }, onClick = { menuOpen = false; onSettings() })
-                        }
+                    Box(Modifier.size(40.dp).clip(CircleShape).background(Card).border(1.dp, Hairline, CircleShape).tap { actionChat = null; searchOpen = true }, contentAlignment = Alignment.Center) {
+                        Magnifier(Color.White)
                     }
+                    Spacer(Modifier.width(10.dp))
+                    Box(Modifier.tap { onMyProfile() }.clip(CircleShape).border(1.5.dp, Yellow, CircleShape).padding(3.dp)) { AvatarBadge(me.name, me.avatarB64, 34) }
                     }
                 }
                 Spacer(Modifier.height(14.dp))
-                SearchField(chatSearch, { chatSearch = it }, focusRequester = searchFocus)
-                Spacer(Modifier.height(10.dp))
                 ErrorText(error)
-                foundPerson?.let { person ->
-                    Row(Modifier.fillMaxWidth().padding(top = 10.dp).clip(RoundedCornerShape(14.dp)).background(Card).tap { openDirectWith(person) }.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) { Text(person.name, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold); Text("@${person.username}", color = Yellow, fontSize = 13.sp) }
-                        Text("Start chat", color = Yellow, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-                if (suggestions.isNotEmpty() && query.isEmpty()) {
-                    Spacer(Modifier.height(6.dp)); Text("PEOPLE ON AMBRA", color = Grey, fontSize = 11.sp, fontWeight = FontWeight.Medium, letterSpacing = 2.sp); Spacer(Modifier.height(8.dp))
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(suggestions, key = { it.uid }) { person ->
-                            Column(Modifier.clip(RoundedCornerShape(20.dp)).background(Card).border(1.dp, Hairline, RoundedCornerShape(20.dp)).tap { openDirectWith(person) }.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                                Text(person.name, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                                Text("@${person.username}", color = Yellow, fontSize = 12.sp)
-                            }
-                        }
-                    }
-                }
                 if (query.isEmpty() && filter == "All" && !showArchived && chats.isNotEmpty()) {
                     Spacer(Modifier.height(14.dp))
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -1027,6 +1002,7 @@ private fun ChatListScreen(
             DockItem(DockIcon.CALLS, "Calls", false) { Toast.makeText(context, "Calls are coming soon.", Toast.LENGTH_SHORT).show() }
         }
         FabMenu(fabActions, Modifier.fillMaxSize(), bottomOffset = 16.dp, centered = true)
+        if (searchOpen) SearchScreen(me, chats, previews, avatars, { searchOpen = false }, onOpen)
     }
 }
 
@@ -1125,6 +1101,253 @@ private fun NewMessageScreen(
             }
         }
         Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun Magnifier(color: Color) {
+    Canvas(Modifier.size(18.dp)) {
+        val stroke = 2.dp.toPx()
+        drawCircle(color, radius = size.width * 0.34f, center = Offset(size.width * 0.42f, size.height * 0.42f), style = Stroke(width = stroke))
+        drawLine(color, Offset(size.width * 0.68f, size.height * 0.68f), Offset(size.width * 0.94f, size.height * 0.94f), strokeWidth = stroke, cap = StrokeCap.Round)
+    }
+}
+
+private class FileHit(val chat: Convo, val name: String, val kind: String)
+
+@Composable
+private fun SearchScreen(
+    me: Me,
+    chats: List<Convo>,
+    previews: Map<String, String>,
+    avatars: Map<String, String>,
+    onClose: () -> Unit,
+    onOpen: (Convo) -> Unit
+) {
+    val context = LocalContext.current
+    var text by rememberSaveable { mutableStateOf("") }
+    var lens by rememberSaveable { mutableStateOf("All") }
+    var found by remember { mutableStateOf<Person?>(null) }
+    var messages by remember { mutableStateOf(listOf<MessageHit>()) }
+    var files by remember { mutableStateOf(listOf<FileHit>()) }
+    val focus = remember { FocusRequester() }
+    BackHandler { onClose() }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+
+    val typed = text.trim()
+    LaunchedEffect(typed) {
+        found = null
+        if (typed.length < 3) return@LaunchedEffect
+        delay(500)
+        found = runCatching { findPerson(typed)?.takeIf { it.uid != me.uid } }.getOrNull()
+    }
+    LaunchedEffect(typed, chats) {
+        delay(300)
+        val result = withContext(Dispatchers.IO) {
+            val hits = mutableListOf<MessageHit>()
+            val saved = mutableListOf<FileHit>()
+            for (chat in chats) {
+                for (stored in LocalStore.load(context, me.uid, chat.id)) {
+                    if (stored.kind == "text" && typed.length >= 2 && hits.size < 30) {
+                        val body = String(stored.data, Charsets.UTF_8)
+                        if (body.contains(typed, ignoreCase = true)) hits.add(MessageHit(chat, body.replace('\n', ' ').take(80)))
+                    } else if (stored.kind == "photo" || stored.kind == "document") {
+                        val name = if (stored.kind == "photo") "Photo" else unpackDocName(stored.data)
+                        if (saved.size < 60 && (typed.isEmpty() || name.contains(typed, ignoreCase = true) || chat.title(me.uid).contains(typed, ignoreCase = true))) saved.add(FileHit(chat, name, stored.kind))
+                    }
+                }
+            }
+            hits to saved
+        }
+        messages = result.first
+        files = result.second
+    }
+
+    val matching = chats.filter { c -> typed.isEmpty() || c.title(me.uid).contains(typed, ignoreCase = true) || c.usernames.values.any { it.contains(typed, ignoreCase = true) } || previews[c.id].orEmpty().contains(typed, ignoreCase = true) }
+    val people = if (lens == "All" && typed.isNotEmpty() || lens == "People") matching.filterNot { it.group } else emptyList()
+    val groups = if (lens == "All" && typed.isNotEmpty() || lens == "Pods") matching.filter { it.group } else emptyList()
+    val signals = if (lens == "All" || lens == "Signals") messages else emptyList()
+    val shownFiles = files.filter { f -> (lens == "All" && typed.isNotEmpty()) || (lens == "Media" && f.kind == "photo") || (lens == "Files" && f.kind == "document") }
+    val person = if (lens == "All" || lens == "People") found else null
+    val pill = RoundedCornerShape(28.dp)
+
+    Column(Modifier.fillMaxSize().background(Black).clickable(interactionSource = null, indication = null) {}.padding(horizontal = 20.dp)) {
+        Spacer(Modifier.height(10.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.weight(1f).height(52.dp).clip(pill).background(Card).border(1.dp, Hairline, pill).padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+                Magnifier(Yellow)
+                Spacer(Modifier.width(12.dp))
+                BasicTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    singleLine = true,
+                    textStyle = TextStyle(color = Color.White, fontSize = 15.sp),
+                    cursorBrush = SolidColor(Yellow),
+                    modifier = Modifier.weight(1f).focusRequester(focus),
+                    decorationBox = { inner ->
+                        Box {
+                            if (text.isEmpty()) Text("Search people, signals, pods...", color = Grey, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            inner()
+                        }
+                    }
+                )
+            }
+            Text("Done", color = Grey, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.tap(onClose).padding(start = 14.dp, top = 8.dp, bottom = 8.dp))
+        }
+        Spacer(Modifier.height(16.dp))
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(22.dp)) {
+            listOf("All", "People", "Signals", "Media", "Files", "Pods").forEach { label ->
+                val on = lens == label
+                Column(Modifier.width(IntrinsicSize.Max).tap { lens = label }, horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(label, color = if (on) Color.White else Grey, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    Spacer(Modifier.height(10.dp))
+                    Box(Modifier.fillMaxWidth().height(2.dp).background(if (on) Yellow else Color.Transparent))
+                }
+            }
+        }
+        Line()
+        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(vertical = 10.dp)) {
+            if (person != null) item {
+                SearchRow(person.name, "@${person.username}  •  Start chat") {
+                    val members = listOf(me.uid, person.uid).sorted()
+                    onClose()
+                    onOpen(Convo(members.joinToString("_"), false, "", "", members, mapOf(me.uid to me.name, person.uid to person.name), mapOf(me.uid to me.username, person.uid to person.username)))
+                }
+            }
+            items(people + groups) { chat ->
+                SearchRow(chat.title(me.uid), previews[chat.id].orEmpty(), if (chat.group) "" else avatars[chat.other(me.uid)].orEmpty()) { onClose(); onOpen(chat) }
+            }
+            items(signals) { hit -> SearchRow(hit.chat.title(me.uid), hit.snippet) { onClose(); onOpen(hit.chat) } }
+            items(shownFiles) { file -> SearchRow(file.name, file.chat.title(me.uid)) { onClose(); onOpen(file.chat) } }
+            if (person == null && people.isEmpty() && groups.isEmpty() && signals.isEmpty() && shownFiles.isEmpty()) item {
+                Text(if (typed.isEmpty() && lens == "All") "Type a name, username, PIN or message." else "Nothing found.", color = Grey, fontSize = 14.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 36.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchRow(title: String, detail: String, avatarB64: String = "", onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().tap(onClick).padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        AvatarBadge(title, avatarB64, 42)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(detail, color = Grey, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@Composable
+private fun MyProfileScreen(
+    me: Me,
+    admin: Boolean,
+    onBack: () -> Unit,
+    onSettings: () -> Unit,
+    onAccount: () -> Unit,
+    onAdmin: () -> Unit,
+    onProfileUpdated: (Me) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var error by remember { mutableStateOf("") }
+    var people by remember { mutableStateOf(0) }
+    var groups by remember { mutableStateOf(0) }
+    var stored by remember { mutableStateOf("...") }
+    LaunchedEffect(me.uid) {
+        val chats = withContext(Dispatchers.IO) { LocalStore.loadChats(context, me.uid) }
+        people = chats.count { !it.group }
+        groups = chats.count { it.group }
+        val bytes = withContext(Dispatchers.IO) { context.filesDir.walkTopDown().filter { it.isFile }.sumOf { it.length() } }
+        stored = if (bytes >= 1_048_576L) "${bytes / 1_048_576L} MB" else "${bytes / 1024L} KB"
+    }
+    val current = me.statusNote.ifBlank { "Available" }
+
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Spacer(Modifier.height(10.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            RoundIcon("\u2039", 26, onBack)
+            Text("IDENTITY", color = Grey, fontSize = 12.sp, fontWeight = FontWeight.Medium, letterSpacing = 4.sp)
+            RoundIcon("\u2699", 19, onSettings)
+        }
+        Spacer(Modifier.height(22.dp))
+        Box(Modifier.clip(CircleShape).border(2.dp, Yellow, CircleShape).padding(5.dp)) {
+            AvatarBadge(me.name, me.avatarB64, 88, zoomable = true, uid = me.uid)
+        }
+        Spacer(Modifier.height(14.dp))
+        Text(me.name, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+        Text("@${me.username}", color = Grey, fontSize = 13.sp)
+        if (me.pin.isNotEmpty()) Text("PIN ${formatPin(me.pin)}", color = Grey, fontSize = 13.sp)
+        if (me.bio.isNotEmpty()) { Spacer(Modifier.height(8.dp)); Text(me.bio, color = Grey, fontSize = 13.sp, textAlign = TextAlign.Center) }
+
+        Spacer(Modifier.height(24.dp))
+        Text("PRESENCE MODE", color = Grey, fontSize = 11.sp, fontWeight = FontWeight.Medium, letterSpacing = 3.sp)
+        Spacer(Modifier.height(10.dp))
+        STATUS_PRESETS.chunked(2).forEach { pair ->
+            Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                pair.forEach { preset ->
+                    val on = preset == current
+                    val shape = RoundedCornerShape(18.dp)
+                    Row(
+                        Modifier.weight(1f).height(44.dp).clip(shape).background(if (on) Segment else Card).border(1.dp, if (on) Yellow else Hairline, shape).tap {
+                            error = ""
+                            scope.launch {
+                                runCatching {
+                                    db().collection("users").document(me.uid).set(mapOf("statusNote" to preset), SetOptions.merge()).await()
+                                    onProfileUpdated(me.copy(statusNote = preset))
+                                }.onFailure { error = "Could not change your status." }
+                            }
+                        },
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (on) { Box(Modifier.size(7.dp).clip(CircleShape).background(Yellow)); Spacer(Modifier.width(8.dp)) }
+                        Text(preset, color = if (on) Color.White else Grey, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    }
+                }
+            }
+        }
+        ErrorText(error)
+
+        Spacer(Modifier.height(14.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("$people" to "Connections", "$groups" to "Groups", stored to "On phone").forEach { (value, label) ->
+                val shape = RoundedCornerShape(18.dp)
+                Column(Modifier.weight(1f).clip(shape).background(Card).border(1.dp, Hairline, shape).padding(vertical = 14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(value, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    Text(label, color = Grey, fontSize = 11.sp, maxLines = 1)
+                }
+            }
+        }
+
+        Spacer(Modifier.height(20.dp))
+        ProfileRow("\uD83D\uDC64", "Edit profile", onAccount)
+        if (me.pin.isNotEmpty()) ProfileRow("\uD83D\uDD17", "Share my PIN") {
+            val send = Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, "Add me on Ambra. My PIN is ${formatPin(me.pin)}") }
+            AppLock.expectReturn()
+            context.startActivity(Intent.createChooser(send, "Share your PIN").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+        ProfileRow("\uD83C\uDFA8", "Appearance and storage", onAccount)
+        if (admin) ProfileRow("\uD83D\uDEE1", "Admin panel", onAdmin)
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun RoundIcon(symbol: String, size: Int, onClick: () -> Unit) {
+    Box(Modifier.size(42.dp).clip(CircleShape).background(Card).border(1.dp, Hairline, CircleShape).tap(onClick), contentAlignment = Alignment.Center) {
+        Text(symbol, color = Color.White, fontSize = size.sp)
+    }
+}
+
+@Composable
+private fun ProfileRow(icon: String, label: String, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(20.dp)
+    Row(Modifier.fillMaxWidth().padding(bottom = 8.dp).clip(shape).background(Card).border(1.dp, Hairline, shape).tap(onClick).padding(horizontal = 18.dp, vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(icon, fontSize = 16.sp)
+        Spacer(Modifier.width(14.dp))
+        Text(label, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+        Text("\u203A", color = Grey, fontSize = 20.sp)
     }
 }
 
