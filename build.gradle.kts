@@ -13,8 +13,8 @@ android {
         applicationId = "com.therealjidenna.ambra"
         minSdk = 26
         targetSdk = 34
-        versionCode = 3
-        versionName = "0.3"
+        versionCode = 4
+        versionName = "0.4"
     }
 
     // The same key signs every build, so a new APK installs over the old one.
@@ -49,6 +49,7 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.activity:activity-compose:1.9.2")
     implementation("androidx.fragment:fragment:1.6.2")
+    implementation("androidx.emoji2:emoji2-emojipicker:1.4.0")
     implementation("androidx.biometric:biometric:1.1.0")
     implementation(platform("com.google.firebase:firebase-bom:33.5.1"))
     implementation("com.google.firebase:firebase-auth")
