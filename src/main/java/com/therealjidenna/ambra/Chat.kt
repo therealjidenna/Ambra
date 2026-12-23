@@ -288,6 +288,7 @@ private fun tickState(chat: Convo, me: String, at: Long, receipts: Boolean): Int
 private fun snippetOf(msg: Message): String = when (msg.kind) {
     "photo" -> "Photo"
     "audio" -> "Voice note"
+    "video" -> "Video"
     "location" -> "Location"
     "document" -> "Document"
     "poll" -> "Poll: " + msg.text.lineSequence().first()
@@ -797,6 +798,8 @@ fun ChatScreen(
     var schedulePickerOpen by remember { mutableStateOf(false) }
     var attachOpen by remember { mutableStateOf(false) }
     var viewingPhoto by remember { mutableStateOf<ByteArray?>(null) }
+    var playingVideo by remember { mutableStateOf<File?>(null) }
+    LaunchedEffect(start.id) { Videos.cleanUp(context, start.id) }
     var quotingDraft by remember { mutableStateOf<QuoteRef?>(null) }
     var highlightedMsgId by remember { mutableStateOf(initialHighlightId) }
     val quoteMap = remember { mutableStateMapOf<String, QuoteRef>() }
@@ -1086,6 +1089,7 @@ fun ChatScreen(
             val built = when (kind) {
                 "photo" -> Message(msgRef.id, me.uid, "photo", if (picture(payloadBytes, 2) == null) "Photo could not open." else "", payloadBytes, picture(payloadBytes, 2), expiresAtMillis = expMillis)
                 "audio" -> Message(msgRef.id, me.uid, "audio", "Voice note", payloadBytes, null, expiresAtMillis = expMillis)
+                "video" -> Message(msgRef.id, me.uid, "video", "Video", payloadBytes, null, expiresAtMillis = expMillis)
                 "location" -> Message(msgRef.id, me.uid, "location", String(payloadBytes, Charsets.UTF_8), null, null, expiresAtMillis = expMillis)
                 "document", "poll" -> richMessage(msgRef.id, me.uid, kind, payloadBytes, expMillis)
                 else -> Message(msgRef.id, me.uid, "text", String(payloadBytes, Charsets.UTF_8), null, null, expiresAtMillis = expMillis)
@@ -1303,6 +1307,15 @@ fun ChatScreen(
         }
     }
 
+    fun sendVideoUri(uri: Uri) {
+        if (blocked || !memberOfChat) return
+        status = ""
+        val members = if (chat.members.isNotEmpty()) chat.members else listOfNotNull(me.uid, otherUid.takeIf { it.isNotEmpty() })
+        Videos.send(context, uri, chat.id, me.uid, members.distinct() - me.uid, chat.disappearSeconds) { details ->
+            dispatchPayload("video", details, "Video")
+        }
+    }
+
     fun openDocument(msg: Message) {
         val packed = msg.mediaBytes ?: return
         val name = unpackDocName(packed)
@@ -1329,7 +1342,7 @@ fun ChatScreen(
     }
 
     val pickDocument = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? -> if (uri != null) sendDocUri(uri) }
-    val pickVideo = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? -> if (uri != null) sendDocUri(uri) }
+    val pickVideo = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? -> if (uri != null) sendVideoUri(uri) }
     val pickPhoto = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? -> if (uri != null) sendPhotoUri(uri) }
     val takePhoto = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { saved: Boolean ->
         val path = cameraFile; cameraFile = null
@@ -1366,6 +1379,7 @@ fun ChatScreen(
                 when (stored.kind) {
                     "photo" -> { val pic = picture(stored.data, 2); Message(stored.id, stored.from, "photo", if (pic == null) "Photo could not open." else "", stored.data, pic, expiresAtMillis = stored.expiresAtMillis) }
                     "audio" -> Message(stored.id, stored.from, "audio", "Voice note", stored.data, null, expiresAtMillis = stored.expiresAtMillis)
+                    "video" -> Message(stored.id, stored.from, "video", "Video", stored.data, null, expiresAtMillis = stored.expiresAtMillis)
                     "location" -> Message(stored.id, stored.from, "location", String(stored.data, Charsets.UTF_8), null, null, expiresAtMillis = stored.expiresAtMillis)
                     "document", "poll" -> richMessage(stored.id, stored.from, stored.kind, stored.data, stored.expiresAtMillis)
                     else -> Message(stored.id, stored.from, "text", String(stored.data, Charsets.UTF_8), null, null, expiresAtMillis = stored.expiresAtMillis)
@@ -1473,6 +1487,10 @@ fun ChatScreen(
                     "audio" -> {
                         if (storageMode == StorageMode.PHONE) LocalStore.save(context, me.uid, chat.id, StoredMessage(doc.id, from, atMillis, "audio", plain, expMillis, replyId))
                         Message(doc.id, from, "audio", "Voice note", plain, null, edited, reactions, expMillis)
+                    }
+                    "video" -> {
+                        if (storageMode == StorageMode.PHONE) LocalStore.save(context, me.uid, chat.id, StoredMessage(doc.id, from, atMillis, "video", plain, expMillis, replyId))
+                        Message(doc.id, from, "video", "Video", plain, null, edited, reactions, expMillis)
                     }
                     "location" -> {
                         if (storageMode == StorageMode.PHONE) LocalStore.save(context, me.uid, chat.id, StoredMessage(doc.id, from, atMillis, "location", plain, expMillis, replyId))
@@ -1682,6 +1700,7 @@ fun ChatScreen(
 
     fun deleteForMe(msg: Message) {
         if (playingMsgId == msg.id) stopPlayback()
+        if (msg.kind == "video") VideoInfo.from(msg.mediaBytes)?.let { Videos.forget(context, chat.id, me.uid, it) }
         selectedMsg = null
         LocalStore.remove(context, me.uid, chat.id, msg.id)
         localMessages = localMessages.filterNot { it.id == msg.id }
@@ -1729,6 +1748,7 @@ fun ChatScreen(
         val label = when (prevKind) {
             "photo" -> "Photo"
             "audio" -> "Voice note"
+            "video" -> "Video"
             "location" -> "Check-in location"
             "document" -> "Document"
             "poll" -> "Poll"
@@ -1755,6 +1775,7 @@ fun ChatScreen(
     fun unsendForEveryone(msg: Message) {
         if (msg.from != me.uid) return
         if (playingMsgId == msg.id) stopPlayback()
+        if (msg.kind == "video") VideoInfo.from(msg.mediaBytes)?.let { Videos.unsend(context, chat.id, it) }
         selectedMsg = null
         LocalStore.remove(context, me.uid, chat.id, msg.id)
         localMessages = localMessages.filterNot { it.id == msg.id }
@@ -2050,12 +2071,13 @@ fun ChatScreen(
         if (menuMsg != null) {
             val own = menuMsg.from == me.uid
             val canSend = !blocked && memberOfChat
-            val isMedia = menuMsg.kind == "photo" || menuMsg.kind == "audio" || menuMsg.kind == "document"
+            val isMedia = menuMsg.kind == "photo" || menuMsg.kind == "audio" || menuMsg.kind == "document" || menuMsg.kind == "video"
+            val videoFile = if (menuMsg.kind == "video") VideoInfo.from(menuMsg.mediaBytes)?.let { Videos.file(context, it) }?.takeIf { it.exists() } else null
             val fileName: String
             val fileBytes: ByteArray?
             val raw = menuMsg.mediaBytes
             when {
-                !isMedia || raw == null -> { fileName = ""; fileBytes = null }
+                !isMedia || raw == null || menuMsg.kind == "video" -> { fileName = ""; fileBytes = null }
                 menuMsg.kind == "document" -> { fileName = unpackDocName(raw); fileBytes = unpackDocData(raw) }
                 menuMsg.kind == "photo" -> { fileName = "Ambra_${menuMsg.id}.jpg"; fileBytes = raw }
                 else -> { fileName = "Ambra_${menuMsg.id}.m4a"; fileBytes = raw }
@@ -2077,17 +2099,24 @@ fun ChatScreen(
                     thread = answer(QuoteMode.THREAD),
                     quote = answer(QuoteMode.QUOTE),
                     quoteToChat = if (menuMsg.kind == "poll") null else ({ quoteTargetNote = ""; quoteTargetMsg = menuMsg }),
-                    forward = if (menuMsg.kind == "poll") null else ({ forwardNote = ""; forwardingMsg = menuMsg }),
+                    forward = if (menuMsg.kind == "poll" || menuMsg.kind == "video") null else ({ forwardNote = ""; forwardingMsg = menuMsg }),
                     toggleSave = { toggleStar(menuMsg) },
                     copy = if (!isMedia && menuMsg.text.isNotEmpty()) ({ clipboard.setText(AnnotatedString(menuMsg.text)) }) else null,
                     edit = if (own && canSend && menuMsg.kind == "text") ({ editingMsg = menuMsg; draft = menuMsg.text }) else null,
-                    download = fileBytes?.let { data ->
-                        {
-                            val note = if (menuMsg.kind == "photo") savePhotoToGallery(context, data) else saveToDownloads(context, fileName, data)
+                    download = if (fileBytes == null && videoFile == null) null else ({
+                        val name = videoFile?.let { "Ambra_${menuMsg.id}.${it.extension}" } ?: fileName
+                        scope.launch {
+                            val note = withContext(Dispatchers.IO) {
+                                val data = fileBytes ?: videoFile!!.readBytes()
+                                if (menuMsg.kind == "photo") savePhotoToGallery(context, data) else saveToDownloads(context, name, data)
+                            }
                             Toast.makeText(context, note, Toast.LENGTH_SHORT).show()
                         }
-                    },
-                    share = fileBytes?.let { data -> { if (!shareFile(context, fileName, data)) status = "Could not share the file." } },
+                    }),
+                    share = if (fileBytes == null && videoFile == null) null else ({
+                        val name = videoFile?.let { "Ambra_${menuMsg.id}.${it.extension}" } ?: fileName
+                        if (!shareFile(context, name, fileBytes ?: videoFile!!.readBytes())) status = "Could not share the file."
+                    }),
                     info = if (own) ({ infoMsg = menuMsg }) else null,
                     deleteForMe = { deleteForMe(menuMsg) },
                     unsend = if (own) ({ unsendForEveryone(menuMsg) }) else null
@@ -2246,7 +2275,13 @@ fun ChatScreen(
                                         bubble
                                     )
                                     .combinedClickable(
-                                        onClick = { val bytes = msg.mediaBytes; if (msg.kind == "audio") playAudio(msg) else if (msg.kind == "document") openDocument(msg) else if (msg.kind == "photo" && bytes != null) viewingPhoto = bytes },
+                                        onClick = { val bytes = msg.mediaBytes; if (msg.kind == "audio") playAudio(msg) else if (msg.kind == "document") openDocument(msg) else if (msg.kind == "video") {
+                                            val info = VideoInfo.from(msg.mediaBytes)
+                                            if (info != null) {
+                                                val saved = Videos.file(context, info)
+                                                if (saved.exists()) { playingVideo = saved } else { Videos.download(context, chat.id, me.uid, info) }
+                                            }
+                                        } else if (msg.kind == "photo" && bytes != null) viewingPhoto = bytes },
                                         onLongClick = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); selectedMsg = msg }
                                     )
                                     .padding(if (msg.photo != null) 6.dp else 12.dp)
@@ -2307,6 +2342,8 @@ fun ChatScreen(
                                     }
                                     if (msg.kind == "audio") {
                                         VoiceRow(playingMsgId == msg.id, voiceSpeed, { playAudio(msg) }) { voiceSpeed = if (voiceSpeed == 1f) 1.5f else if (voiceSpeed == 1.5f) 2f else 1f; player?.let { p -> runCatching { if (p.isPlaying) p.playbackParams = p.playbackParams.setSpeed(voiceSpeed) } } }
+                                    } else if (msg.kind == "video") {
+                                        VideoBubble(chat.id, me.uid, mine, remember(msg.id) { VideoInfo.from(msg.mediaBytes) })
                                     } else if (msg.kind == "poll") {
                                         val pollLines = msg.text.split("\n")
                                         val myVote = msg.reactions[me.uid]
@@ -2371,6 +2408,15 @@ fun ChatScreen(
         }
 
         viewingPhoto?.let { bytes -> PhotoViewer(bytes) { viewingPhoto = null } }
+        playingVideo?.let { file -> VideoPlayer(file) { playingVideo = null } }
+        Videos.progress["up:${chat.id}"]?.let { amount ->
+            Column(Modifier.fillMaxWidth().background(Card).padding(horizontal = 16.dp, vertical = 8.dp)) {
+                Text("Sending video ${(amount * 100).toInt()}%  •  keep Ambra open", color = Yellow, fontSize = 13.sp)
+                Spacer(Modifier.height(4.dp))
+                androidx.compose.material3.LinearProgressIndicator(progress = { amount }, color = Yellow, trackColor = Segment, modifier = Modifier.fillMaxWidth())
+            }
+        }
+        Videos.problems["up:${chat.id}"]?.let { Text(it, color = Red, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp).tap { Videos.problems.remove("up:${chat.id}") }) }
         if (status.isNotEmpty()) Text(status, color = Red, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
 
         AnimatedVisibility(visible = editingMsg != null) {
