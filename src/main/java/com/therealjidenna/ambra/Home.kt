@@ -61,6 +61,7 @@ import com.google.firebase.auth.UserProfileChangeRequest
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.SetOptions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -411,6 +412,24 @@ private suspend fun claim(user: FirebaseUser, username: String): Me {
     return Me(user.uid, username, name, bio, statusNote, avatarB64, pin)
 }
 
+/**
+ * Publishes this phone's public key if the one on the server is different, for example
+ * after a reinstall or a move to a new phone. Without this, people keep encrypting to the old key.
+ */
+private suspend fun syncPublicKey(uid: String, username: String) {
+    val publicKey = withContext(Dispatchers.Default) { Crypto.publicKey(uid) }
+    val entry = db().collection("usernames").document(username)
+    withTimeout(20_000) {
+        db().runTransaction { transaction ->
+            val saved = transaction.get(entry)
+            if (saved.getString("uid") == uid && saved.getString("publicKey") != publicKey) {
+                transaction.set(entry, mapOf("publicKey" to publicKey), SetOptions.merge())
+            }
+            true
+        }.await()
+    }
+}
+
 private suspend fun ensurePin(uid: String, name: String, username: String, publicKey: String): String {
     val profile = db().collection("users").document(uid)
     val secret = profile.collection("private").document("info")
@@ -591,6 +610,20 @@ fun HomeScreen(auth: FirebaseAuth, user: FirebaseUser, onSignedOut: () -> Unit) 
             }
         } catch (e: Exception) {
             if (me == null && cacheChecked) error = "Could not connect. ${e.localizedMessage}"
+        }
+    }
+
+    // Keeps trying until this phone's key is on the server.
+    val myUsername = me?.username.orEmpty()
+    LaunchedEffect(user.uid, myUsername) {
+        if (myUsername.isBlank()) return@LaunchedEffect
+        while (true) {
+            val failure = runCatching { syncPublicKey(user.uid, myUsername) }.exceptionOrNull() ?: break
+            if ((failure as? FirebaseFirestoreException)?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                Toast.makeText(context, "Could not update your encryption key. Check your database rules.", Toast.LENGTH_LONG).show()
+                break
+            }
+            delay(15_000)
         }
     }
 
