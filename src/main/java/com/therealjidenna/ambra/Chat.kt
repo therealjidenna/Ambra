@@ -130,7 +130,7 @@ private val WALLPAPERS = listOf(
 )
 private val QUICK_REACTIONS = listOf("👍", "❤️", "😂", "😮", "🔥")
 
-private enum class QuoteMode(val wire: String, val badge: String, val label: String) {
+enum class QuoteMode(val wire: String, val badge: String, val label: String) {
     REPLY("reply", "Replying to", "Reply"),
     QUOTE("quote", "Quoted", "Quote"),
     THREAD("thread", "Thread", "Thread");
