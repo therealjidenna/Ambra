@@ -144,7 +144,7 @@ private enum class QuoteMode(val wire: String, val badge: String, val label: Str
     }
 }
 
-private data class QuoteRef(
+data class QuoteRef(
     val messageId: String,
     val chatId: String = "",
     val chatTitle: String = "",
@@ -311,7 +311,6 @@ private fun snippetOf(msg: Message): String = when (msg.kind) {
     else -> msg.text.replace('\n', ' ')
 }
 
-/** A document is stored as its file name followed by the file bytes. */
 private fun packDoc(name: String, data: ByteArray): ByteArray {
     val out = ByteArrayOutputStream()
     java.io.DataOutputStream(out).use { it.writeUTF(name); it.write(data) }
@@ -431,7 +430,6 @@ private val chatCaches = ConcurrentHashMap<String, MutableMap<String, Pair<Strin
 private val keyCache = ConcurrentHashMap<String, String>()
 private val keyFetchedAt = ConcurrentHashMap<String, Long>()
 
-/** A friend's key changes when they reinstall, so a saved copy is only trusted this long. */
 private const val KEY_CACHE_MILLIS = 60_000L
 
 fun withMyKey(myUid: String, keys: Map<String, String>): Map<String, String> =
@@ -2019,7 +2017,6 @@ fun ChatScreen(
             }
         }
 
-        // Looked up again so the menu follows edits and closes if the message disappears.
         val menuMsg = selectedMsg?.let { picked -> messages.firstOrNull { it.id == picked.id } }
         if (menuMsg != null) {
             val own = menuMsg.from == me.uid
@@ -2046,7 +2043,6 @@ fun ChatScreen(
                 quickReactions = QUICK_REACTIONS,
                 onDismiss = { selectedMsg = null },
                 actions = MenuActions(
-                    // Poll votes are stored as reactions, so polls have no emoji bar.
                     react = if (menuMsg.kind == "poll") null else ({ emoji -> toggleReaction(menuMsg, emoji) }),
                     reply = answer(QuoteMode.REPLY),
                     thread = answer(QuoteMode.THREAD),
@@ -2238,13 +2234,25 @@ fun ChatScreen(
                                                         }
                                                     } else {
                                                         CrossChatQuoteBridge.stageHighlight(quotedRef.chatId, quotedRef.messageId)
-                                                        onOpenChat(
-                                                            Convo(
-                                                                id = quotedRef.chatId,
-                                                                group = true,
-                                                                groupName = quotedRef.chatTitle.ifBlank { "Chat" }
-                                                            )
-                                                        )
+                                                        scope.launch {
+                                                            val snap = runCatching {
+                                                                db().collection("chats").document(quotedRef.chatId).get().await()
+                                                            }.getOrNull()
+                                                            val targetConvo = if (snap != null && snap.exists()) {
+                                                                convoFrom(snap)
+                                                            } else {
+                                                                Convo(
+                                                                    id = quotedRef.chatId,
+                                                                    group = true,
+                                                                    groupName = quotedRef.chatTitle.ifBlank { "Chat" },
+                                                                    admin = "",
+                                                                    members = listOf(me.uid),
+                                                                    names = emptyMap(),
+                                                                    usernames = emptyMap()
+                                                                )
+                                                            }
+                                                            onOpenChat(targetConvo)
+                                                        }
                                                     }
                                                 }
                                                 .padding(horizontal = 10.dp, vertical = 7.dp)
