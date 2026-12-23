@@ -34,6 +34,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -1095,7 +1096,6 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
     fun cancelRecording() {
         if (!recording) return
         recording = false; recordingLocked = false
-        focusManager.clearFocus()
         val mr = recorder; val file = recordFile
         recorder = null; recordFile = null
         runCatching { mr?.stop(); mr?.release() }
@@ -1105,7 +1105,6 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
     fun stopAndSendRecording() {
         if (!recording) return
         recording = false; recordingLocked = false
-        focusManager.clearFocus()
         val mr = recorder; val file = recordFile
         recorder = null; recordFile = null
         runCatching { mr?.stop(); mr?.release() }
@@ -1794,7 +1793,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                     if (typingLabel.isEmpty() && presenceLabel.isNotEmpty()) append("  •  $presenceLabel")
                     if (chat.disappearSeconds > 0L) append("  •  ${disappearLabel(chat.disappearSeconds)}")
                 }
-                Text(sub, color = if (typingLabel.isNotEmpty() || chat.disappearSeconds > 0L || presenceLabel == "online") Yellow else Grey, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(sub, color = Yellow, fontSize = 11.sp, maxLines = 1, modifier = Modifier.fillMaxWidth().basicMarquee(iterations = Int.MAX_VALUE))
             }
             HeaderCircle("\u270E", 17) { notesOpen = !notesOpen }
             if (chat.group || otherUid.isNotEmpty()) {
@@ -2344,7 +2343,12 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                 val showMic = editingMsg == null && draft.isBlank()
 
                 Column(Modifier.fillMaxWidth().background(Black)) {
-                    AnimatedVisibility(visible = recording && !recordingLocked) {
+                    AnimatedVisibility(
+                        visible = recording && !recordingLocked,
+                        modifier = Modifier.fillMaxWidth().height(0.dp).wrapContentHeight(Alignment.Bottom, unbounded = true),
+                        enter = fadeIn(tween(160)),
+                        exit = fadeOut(tween(120))
+                    ) {
                         Box(Modifier.fillMaxWidth().padding(end = 12.dp, top = 6.dp), contentAlignment = Alignment.CenterEnd) {
                             val lockActive = slideDy <= -lockPx
                             Box(
