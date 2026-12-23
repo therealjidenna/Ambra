@@ -58,6 +58,7 @@ class MenuActions(
     val reply: (() -> Unit)? = null,
     val thread: (() -> Unit)? = null,
     val forward: (() -> Unit)? = null,
+    val quoteToChat: (() -> Unit)? = null,
     val toggleSave: (() -> Unit)? = null,
     val quote: (() -> Unit)? = null,
     val copy: (() -> Unit)? = null,
@@ -136,6 +137,7 @@ fun MessageMenu(
                 actions.reply?.let { Row4(Glyph.REPLY, "Reply", "Answer this message", it) },
                 actions.thread?.let { Row4(Glyph.THREAD, "Thread", "Continue it as a discussion", it) },
                 actions.forward?.let { Row4(Glyph.FORWARD, "Forward", "Send it to another chat", it) },
+                actions.quoteToChat?.let { Row4(Glyph.QUOTE, "Quote into another chat", "Stage this quote in another chat", it) },
                 actions.toggleSave?.let { Row4(Glyph.SAVE, if (saved) "Remove from saved" else "Save message", if (saved) "Take off your bookmarks" else "Bookmark for later", it) }
             )
             if (primary.isNotEmpty()) Panel {
