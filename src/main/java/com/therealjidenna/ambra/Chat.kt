@@ -19,6 +19,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -37,6 +38,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
@@ -105,6 +107,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import kotlin.math.abs
 import kotlin.math.sqrt
 
 private const val MAX_PHOTO_BYTES = 700_000
@@ -124,6 +127,28 @@ private val WALLPAPERS = listOf(
     "Graphite" to Color(0xFF151517)
 )
 private val QUICK_REACTIONS = listOf("👍", "❤️", "😂", "😮", "🔥")
+
+private enum class QuoteMode(val wire: String, val badge: String, val label: String) {
+    REPLY("reply", "Replying to", "Reply"),
+    QUOTE("quote", "Quoted", "Quote"),
+    THREAD("thread", "Thread", "Thread");
+
+    companion object {
+        fun fromWire(value: String?): QuoteMode = when (value?.lowercase()) {
+            "quote" -> QUOTE
+            "thread" -> THREAD
+            else -> REPLY
+        }
+    }
+}
+
+private data class QuoteRef(
+    val messageId: String,
+    val mode: QuoteMode = QuoteMode.QUOTE,
+    val fromName: String = "",
+    val kind: String = "text",
+    val snippet: String = ""
+)
 
 @Composable
 fun PhotoViewer(bytes: ByteArray, onClose: () -> Unit) {
@@ -635,6 +660,75 @@ private fun VoiceRow(playing: Boolean, speed: Float, onPlay: () -> Unit, onSpeed
     }
 }
 
+@Composable
+private fun SwipeToQuoteRow(
+    enabled: Boolean = true,
+    onSwipeAction: () -> Unit,
+    content: @Composable (Modifier) -> Unit
+) {
+    val density = LocalDensity.current
+    val haptics = LocalHapticFeedback.current
+    val thresholdPx = with(density) { 72.dp.toPx() }
+    val maxDragPx = with(density) { 108.dp.toPx() }
+
+    val offsetX = remember { Animatable(0f) }
+    var triggered by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    Box(Modifier.fillMaxWidth()) {
+        val progress = (abs(offsetX.value) / thresholdPx).coerceIn(0f, 1f)
+        if (offsetX.value != 0f) {
+            Box(
+                Modifier
+                    .align(if (offsetX.value > 0f) Alignment.CenterStart else Alignment.CenterEnd)
+                    .padding(horizontal = 16.dp)
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .background(if (triggered) Yellow.copy(alpha = 0.22f) else Card)
+                    .border(BorderStroke(1.dp, if (triggered) Yellow else Hairline), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    "\u21A9",
+                    color = if (triggered) Yellow else Grey,
+                    fontSize = 15.sp,
+                    modifier = Modifier.graphicsLayer {
+                        alpha = progress
+                        scaleX = 0.7f + (0.3f * progress)
+                        scaleY = 0.7f + (0.3f * progress)
+                    }
+                )
+            }
+        }
+
+        val dragModifier = if (!enabled) Modifier else Modifier.pointerInput(Unit) {
+            detectHorizontalDragGestures(
+                onDragStart = { triggered = false },
+                onDragEnd = {
+                    if (triggered) onSwipeAction()
+                    triggered = false
+                    scope.launch { offsetX.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow)) }
+                },
+                onDragCancel = {
+                    triggered = false
+                    scope.launch { offsetX.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow)) }
+                },
+                onHorizontalDrag = { change, dragAmount ->
+                    change.consume()
+                    val next = (offsetX.value + dragAmount).coerceIn(-maxDragPx, maxDragPx)
+                    scope.launch { offsetX.snapTo(next) }
+                    if (!triggered && abs(next) >= thresholdPx) {
+                        triggered = true
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    }
+                }
+            )
+        }
+
+        content(dragModifier.graphicsLayer { translationX = offsetX.value })
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
@@ -683,8 +777,9 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
     var schedulePickerOpen by remember { mutableStateOf(false) }
     var attachOpen by remember { mutableStateOf(false) }
     var viewingPhoto by remember { mutableStateOf<ByteArray?>(null) }
-    var replyingTo by remember { mutableStateOf<Message?>(null) }
-    val replyMap = remember { mutableStateMapOf<String, String>() }
+    var quotingDraft by remember { mutableStateOf<QuoteRef?>(null) }
+    var highlightedMsgId by remember { mutableStateOf("") }
+    val quoteMap = remember { mutableStateMapOf<String, QuoteRef>() }
     val atMap = remember { mutableStateMapOf<String, Long>() }
     var starredIds by remember { mutableStateOf(Stars.ids(context, me.uid)) }
     var forwardingMsg by remember { mutableStateOf<Message?>(null) }
@@ -738,6 +833,22 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
 
     fun nameOf(msg: Message): String =
         if (msg.from == me.uid) "You" else chat.names[msg.from] ?: chat.usernames[msg.from] ?: "Contact"
+
+    fun buildQuoteRef(msg: Message, mode: QuoteMode): QuoteRef =
+        QuoteRef(
+            messageId = msg.id,
+            mode = mode,
+            fromName = nameOf(msg),
+            kind = msg.kind,
+            snippet = snippetOf(msg)
+        )
+
+    LaunchedEffect(highlightedMsgId) {
+        if (highlightedMsgId.isNotEmpty()) {
+            delay(1_500L)
+            highlightedMsgId = ""
+        }
+    }
 
     LaunchedEffect(Unit) {
         while (true) {
@@ -870,9 +981,17 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
             "at" to FieldValue.serverTimestamp()
         )
         if (expMillis > 0L) msgPayload["expiresAtMillis"] = expMillis
-        val replyId = replyingTo?.id.orEmpty()
-        if (replyId.isNotEmpty()) { msgPayload["replyTo"] = replyId; replyMap[msgRef.id] = replyId }
-        replyingTo = null
+        val activeQuote = quotingDraft
+        val replyId = activeQuote?.messageId.orEmpty()
+        if (activeQuote != null && replyId.isNotEmpty()) {
+            msgPayload["replyTo"] = replyId
+            msgPayload["quoteMode"] = activeQuote.mode.wire
+            msgPayload["quoteFrom"] = activeQuote.fromName
+            msgPayload["quoteKind"] = activeQuote.kind
+            msgPayload["quoteSnippet"] = activeQuote.snippet
+            quoteMap[msgRef.id] = activeQuote
+        }
+        quotingDraft = null
 
         val batch = db().batch()
         batch.set(chatRef, chatData, SetOptions.merge())
@@ -1160,7 +1279,9 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
         markRead(context, start.id, me.uid)
         localMessages = withContext(Dispatchers.IO) {
             LocalStore.load(context, me.uid, start.id).map { stored ->
-                if (stored.replyTo.isNotEmpty()) replyMap[stored.id] = stored.replyTo
+                if (stored.replyTo.isNotEmpty()) {
+                    quoteMap.putIfAbsent(stored.id, QuoteRef(stored.replyTo, QuoteMode.REPLY))
+                }
                 atMap[stored.id] = stored.atMillis
                 when (stored.kind) {
                     "photo" -> { val pic = picture(stored.data, 2); Message(stored.id, stored.from, "photo", if (pic == null) "Photo could not open." else "", stored.data, pic, expiresAtMillis = stored.expiresAtMillis) }
@@ -1236,7 +1357,15 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                 val bodyText = doc.getString("body").orEmpty()
                 val keys = textMap(doc.get("keys"))
                 val replyId = doc.getString("replyTo").orEmpty()
-                if (replyId.isNotEmpty()) replyMap[doc.id] = replyId
+                if (replyId.isNotEmpty()) {
+                    quoteMap[doc.id] = QuoteRef(
+                        messageId = replyId,
+                        mode = QuoteMode.fromWire(doc.getString("quoteMode")),
+                        fromName = doc.getString("quoteFrom").orEmpty(),
+                        kind = doc.getString("quoteKind") ?: "text",
+                        snippet = doc.getString("quoteSnippet").orEmpty()
+                    )
+                }
                 val myKey = keys[me.uid]
                 if (iv.isEmpty() || bodyText.isEmpty() || myKey.isNullOrEmpty()) {
                     cache.remove(doc.id)
@@ -1370,7 +1499,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                             .update(mapOf("iv" to sealed.iv, "body" to Base64.encodeToString(sealed.body, Base64.NO_WRAP), "keys" to sealed.keys, "edited" to true)).await()
                     }
                     if (storageMode == StorageMode.PHONE) {
-                        LocalStore.save(context, me.uid, chat.id, StoredMessage(targetEdit.id, me.uid, System.currentTimeMillis(), "text", plainBytes, targetEdit.expiresAtMillis, replyMap[targetEdit.id].orEmpty()))
+                        LocalStore.save(context, me.uid, chat.id, StoredMessage(targetEdit.id, me.uid, System.currentTimeMillis(), "text", plainBytes, targetEdit.expiresAtMillis, quoteMap[targetEdit.id]?.messageId.orEmpty()))
                         localMessages = localMessages.map { if (it.id == targetEdit.id) Message(it.id, it.from, "text", text, null, null, true, it.reactions, it.expiresAtMillis) else it }
                     }
                     editingMsg = null; draft = ""; lastTypingPing = 0L; setTyping(chat.id, me.uid, false)
@@ -1841,19 +1970,23 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                     }
                     Spacer(Modifier.height(6.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        LinkButton("Reply", Yellow) { replyingTo = activeActionMsg; selectedMsg = null }
-                        Spacer(Modifier.width(16.dp)); LinkButton("Forward", Yellow) { forwardNote = ""; forwardingMsg = activeActionMsg; selectedMsg = null }
-                        Spacer(Modifier.width(16.dp)); LinkButton(if (activeActionMsg.id in starredIds) "Unstar" else "Star", Yellow) { toggleStar(activeActionMsg) }
-                        if (activeActionMsg.text.isNotEmpty()) { Spacer(Modifier.width(16.dp)); LinkButton("Copy", Yellow) { clipboard.setText(AnnotatedString(activeActionMsg.text)); selectedMsg = null } }
-                        if (activeActionMsg.from == me.uid && activeActionMsg.kind == "text" && activeActionMsg.text.isNotEmpty()) {
-                            Spacer(Modifier.width(16.dp)); LinkButton("Edit", Yellow) { editingMsg = activeActionMsg; draft = activeActionMsg.text; selectedMsg = null }
+                        LinkButton("Quote", Yellow) { quotingDraft = buildQuoteRef(activeActionMsg, QuoteMode.QUOTE); selectedMsg = null }
+                        Spacer(Modifier.width(14.dp)); LinkButton("Reply", Yellow) { quotingDraft = buildQuoteRef(activeActionMsg, QuoteMode.REPLY); selectedMsg = null }
+                        if (activeActionMsg.from == me.uid) {
+                            Spacer(Modifier.width(14.dp)); LinkButton("Thread", Yellow) { quotingDraft = buildQuoteRef(activeActionMsg, QuoteMode.THREAD); selectedMsg = null }
                         }
+                        Spacer(Modifier.width(14.dp)); LinkButton("Forward", Yellow) { forwardNote = ""; forwardingMsg = activeActionMsg; selectedMsg = null }
+                        Spacer(Modifier.width(14.dp)); LinkButton(if (activeActionMsg.id in starredIds) "Unstar" else "Star", Yellow) { toggleStar(activeActionMsg) }
                     }
                     Spacer(Modifier.height(4.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (activeActionMsg.text.isNotEmpty()) { LinkButton("Copy", Yellow) { clipboard.setText(AnnotatedString(activeActionMsg.text)); selectedMsg = null }; Spacer(Modifier.width(14.dp)) }
+                        if (activeActionMsg.from == me.uid && activeActionMsg.kind == "text" && activeActionMsg.text.isNotEmpty()) {
+                            LinkButton("Edit", Yellow) { editingMsg = activeActionMsg; draft = activeActionMsg.text; selectedMsg = null }; Spacer(Modifier.width(14.dp))
+                        }
                         LinkButton("Delete for me", Red) { deleteForMe(activeActionMsg) }
-                        if (activeActionMsg.from == me.uid) { Spacer(Modifier.width(16.dp)); LinkButton("Unsend", Red) { unsendForEveryone(activeActionMsg) } }
-                        Spacer(Modifier.width(16.dp)); LinkButton("Close", Grey) { selectedMsg = null }
+                        if (activeActionMsg.from == me.uid) { Spacer(Modifier.width(14.dp)); LinkButton("Unsend", Red) { unsendForEveryone(activeActionMsg) } }
+                        Spacer(Modifier.width(14.dp)); LinkButton("Close", Grey) { selectedMsg = null }
                     }
                 }
             }
@@ -1920,6 +2053,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
             items(shownMessages, key = { it.id }) { msg ->
                 val mine = msg.from == me.uid
                 val senderName = if (chat.group && !mine) chat.names[msg.from] ?: chat.usernames[msg.from] ?: "Member" else ""
+                val isHighlighted = highlightedMsgId == msg.id
                 var entered by remember(msg.id) { mutableStateOf(!firstScrollDone) }
                 LaunchedEffect(msg.id) { entered = true }
 
@@ -1927,89 +2061,142 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                     visible = entered,
                     enter = fadeIn(tween(180)) + slideInVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow)) { it / 3 }
                 ) {
-                    Column(modifier = Modifier.fillMaxWidth().animateContentSize(tween(180)), horizontalAlignment = if (mine) Alignment.End else Alignment.Start) {
-                        if (senderName.isNotEmpty()) Text(senderName, color = Grey, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp))
-                        val bubble = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp, bottomEnd = if (mine) 4.dp else 22.dp, bottomStart = if (mine) 22.dp else 4.dp)
-                        Box(
-                            modifier = Modifier
-                                .widthIn(max = 284.dp)
-                                .clip(bubble)
-                                .background(if (mine) Color(0xFF1A1A1E) else Card)
-                                .border(1.dp, if (mine) Yellow.copy(alpha = 0.42f) else Hairline, bubble)
-                                .combinedClickable(
-                                    onClick = { val bytes = msg.mediaBytes; if (msg.kind == "audio") playAudio(msg) else if (msg.kind == "document") openDocument(msg) else if (msg.kind == "photo" && bytes != null) viewingPhoto = bytes },
-                                    onLongClick = { selectedMsg = msg }
-                                )
-                                .padding(if (msg.photo != null) 6.dp else 12.dp)
+                    SwipeToQuoteRow(
+                        enabled = !blocked && memberOfChat,
+                        onSwipeAction = {
+                            val mode = if (mine) QuoteMode.THREAD else QuoteMode.QUOTE
+                            quotingDraft = buildQuoteRef(msg, mode)
+                            selectedMsg = null
+                        }
+                    ) { dragModifier ->
+                        Column(
+                            modifier = dragModifier.fillMaxWidth().animateContentSize(tween(180)),
+                            horizontalAlignment = if (mine) Alignment.End else Alignment.Start
                         ) {
-                            Column {
-                                val quotedId = replyMap[msg.id].orEmpty()
-                                if (quotedId.isNotEmpty()) {
-                                    val quoted = messages.firstOrNull { it.id == quotedId }
-                                    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Segment).padding(horizontal = 8.dp, vertical = 5.dp)) {
-                                        Text(if (quoted == null) "Original message" else nameOf(quoted), color = Yellow, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                                        Text(if (quoted == null) "No longer available" else snippetOf(quoted), color = Grey, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                    }
-                                    Spacer(Modifier.height(6.dp))
-                                }
-                                msg.photo?.let { bmp ->
-                                    Image(bitmap = bmp.asImageBitmap(), contentDescription = "Photo", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp).clip(RoundedCornerShape(14.dp)))
-                                }
-                                if (msg.kind == "audio") {
-                                    VoiceRow(playingMsgId == msg.id, voiceSpeed, { playAudio(msg) }) { voiceSpeed = if (voiceSpeed == 1f) 1.5f else if (voiceSpeed == 1.5f) 2f else 1f; player?.let { p -> runCatching { if (p.isPlaying) p.playbackParams = p.playbackParams.setSpeed(voiceSpeed) } } }
-                                } else if (msg.kind == "poll") {
-                                    val pollLines = msg.text.split("\n")
-                                    val myVote = msg.reactions[me.uid]
-                                    val totalVotes = msg.reactions.values.count { it.startsWith("#") }
-                                    Text("\uD83D\uDCCA " + pollLines.first(), color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                                    pollLines.drop(1).forEachIndexed { i, option ->
-                                        val votes = msg.reactions.values.count { it == "#$i" }
-                                        val chosen = myVote == "#$i"
-                                        Row(
-                                            Modifier.fillMaxWidth().padding(top = 6.dp).clip(RoundedCornerShape(10.dp))
-                                                .background(Segment)
-                                                .border(BorderStroke(1.dp, if (chosen) Yellow.copy(alpha = 0.5f) else Hairline), RoundedCornerShape(10.dp))
-                                                .tap { voteOnPoll(msg, i) }.padding(horizontal = 10.dp, vertical = 8.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text((if (chosen) "\u25CF " else "\u25CB ") + option, color = Color.White, fontSize = 15.sp, fontWeight = if (chosen) FontWeight.Bold else FontWeight.Normal, modifier = Modifier.weight(1f))
-                                            Text("$votes", color = if (chosen) Yellow else Grey, fontSize = 14.sp)
+                            if (senderName.isNotEmpty()) Text(senderName, color = Grey, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp))
+                            val bubble = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp, bottomEnd = if (mine) 4.dp else 22.dp, bottomStart = if (mine) 22.dp else 4.dp)
+                            Box(
+                                modifier = Modifier
+                                    .widthIn(max = 284.dp)
+                                    .clip(bubble)
+                                    .background(
+                                        when {
+                                            isHighlighted -> Yellow.copy(alpha = 0.22f)
+                                            mine -> Color(0xFF1A1A1E)
+                                            else -> Card
                                         }
+                                    )
+                                    .border(
+                                        1.dp,
+                                        when {
+                                            isHighlighted -> Yellow
+                                            mine -> Yellow.copy(alpha = 0.42f)
+                                            else -> Hairline
+                                        },
+                                        bubble
+                                    )
+                                    .combinedClickable(
+                                        onClick = { val bytes = msg.mediaBytes; if (msg.kind == "audio") playAudio(msg) else if (msg.kind == "document") openDocument(msg) else if (msg.kind == "photo" && bytes != null) viewingPhoto = bytes },
+                                        onLongClick = { selectedMsg = msg }
+                                    )
+                                    .padding(if (msg.photo != null) 6.dp else 12.dp)
+                            ) {
+                                Column {
+                                    val quotedRef = quoteMap[msg.id]
+                                    if (quotedRef != null) {
+                                        val quoted = messages.firstOrNull { it.id == quotedRef.messageId }
+                                        val author = quoted?.let(::nameOf) ?: quotedRef.fromName.ifBlank { "Member" }
+                                        val preview = quoted?.let(::snippetOf) ?: quotedRef.snippet.ifBlank { "Post unavailable" }
+                                        Column(
+                                            Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .background(Black.copy(alpha = 0.45f))
+                                                .border(BorderStroke(1.dp, Hairline), RoundedCornerShape(14.dp))
+                                                .tap {
+                                                    val targetIndex = shownMessages.indexOfFirst { it.id == quotedRef.messageId }
+                                                    if (targetIndex >= 0) {
+                                                        highlightedMsgId = quotedRef.messageId
+                                                        scope.launch { listState.animateScrollToItem(targetIndex + 1) }
+                                                    }
+                                                }
+                                                .padding(horizontal = 10.dp, vertical = 7.dp)
+                                        ) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Box(
+                                                    Modifier
+                                                        .width(3.dp)
+                                                        .height(12.dp)
+                                                        .clip(RoundedCornerShape(2.dp))
+                                                        .background(if (quotedRef.mode == QuoteMode.QUOTE) Yellow else Grey)
+                                                )
+                                                Spacer(Modifier.width(6.dp))
+                                                Text("${quotedRef.mode.badge} · $author", color = Yellow, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                            }
+                                            Spacer(Modifier.height(3.dp))
+                                            Text(preview, color = Color.White.copy(alpha = 0.85f), fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                        }
+                                        Spacer(Modifier.height(6.dp))
                                     }
-                                    Text("$totalVotes vote" + if (totalVotes == 1) "" else "s", color = Grey, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
-                                } else if (msg.text.isNotEmpty()) {
-                                    val big = msg.kind == "text" && isStickerText(msg.text)
-                                    Text(msg.text, color = Color.White, fontSize = if (big) 44.sp else 16.sp, modifier = if (msg.photo != null) Modifier.padding(top = 6.dp, start = 6.dp, end = 6.dp) else Modifier)
+                                    msg.photo?.let { bmp ->
+                                        Image(bitmap = bmp.asImageBitmap(), contentDescription = "Photo", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp).clip(RoundedCornerShape(14.dp)))
+                                    }
+                                    if (msg.kind == "audio") {
+                                        VoiceRow(playingMsgId == msg.id, voiceSpeed, { playAudio(msg) }) { voiceSpeed = if (voiceSpeed == 1f) 1.5f else if (voiceSpeed == 1.5f) 2f else 1f; player?.let { p -> runCatching { if (p.isPlaying) p.playbackParams = p.playbackParams.setSpeed(voiceSpeed) } } }
+                                    } else if (msg.kind == "poll") {
+                                        val pollLines = msg.text.split("\n")
+                                        val myVote = msg.reactions[me.uid]
+                                        val totalVotes = msg.reactions.values.count { it.startsWith("#") }
+                                        Text("\uD83D\uDCCA " + pollLines.first(), color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                                        pollLines.drop(1).forEachIndexed { i, option ->
+                                            val votes = msg.reactions.values.count { it == "#$i" }
+                                            val chosen = myVote == "#$i"
+                                            Row(
+                                                Modifier.fillMaxWidth().padding(top = 6.dp).clip(RoundedCornerShape(10.dp))
+                                                    .background(Segment)
+                                                    .border(BorderStroke(1.dp, if (chosen) Yellow.copy(alpha = 0.5f) else Hairline), RoundedCornerShape(10.dp))
+                                                    .tap { voteOnPoll(msg, i) }.padding(horizontal = 10.dp, vertical = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text((if (chosen) "\u25CF " else "\u25CB ") + option, color = Color.White, fontSize = 15.sp, fontWeight = if (chosen) FontWeight.Bold else FontWeight.Normal, modifier = Modifier.weight(1f))
+                                                Text("$votes", color = if (chosen) Yellow else Grey, fontSize = 14.sp)
+                                            }
+                                        }
+                                        Text("$totalVotes vote" + if (totalVotes == 1) "" else "s", color = Grey, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
+                                    } else if (msg.text.isNotEmpty()) {
+                                        val big = msg.kind == "text" && isStickerText(msg.text)
+                                        Text(msg.text, color = Color.White, fontSize = if (big) 44.sp else 16.sp, modifier = if (msg.photo != null) Modifier.padding(top = 6.dp, start = 6.dp, end = 6.dp) else Modifier)
+                                    }
+                                    if (msg.id in starredIds) Text("★", color = Yellow, fontSize = 11.sp)
+                                    if (msg.edited) Text("edited", color = Grey, fontSize = 11.sp, modifier = Modifier.padding(top = 2.dp))
                                 }
-                                if (msg.id in starredIds) Text("★", color = Yellow, fontSize = 11.sp)
-                                if (msg.edited) Text("edited", color = Grey, fontSize = 11.sp, modifier = Modifier.padding(top = 2.dp))
                             }
-                        }
-                        Row(Modifier.padding(top = 3.dp, start = 4.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                            val sentAt = atMap[msg.id] ?: 0L
-                            if (sentAt > 0L) Text(SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(sentAt)), color = Grey, fontSize = 10.sp)
-                            if (mine) {
-                                val state = tickState(chat, me.uid, sentAt, AppSettings.readReceipts(context))
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    when (state) { 0 -> "\u25F7"; 1 -> "\u2713"; else -> "\u2713\u2713" },
-                                    color = if (state == 3) Yellow else Grey,
-                                    fontSize = 11.sp, fontWeight = FontWeight.Bold
-                                )
+                            Row(Modifier.padding(top = 3.dp, start = 4.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                val sentAt = atMap[msg.id] ?: 0L
+                                if (sentAt > 0L) Text(SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(sentAt)), color = Grey, fontSize = 10.sp)
+                                if (mine) {
+                                    val state = tickState(chat, me.uid, sentAt, AppSettings.readReceipts(context))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        when (state) { 0 -> "\u25F7"; 1 -> "\u2713"; else -> "\u2713\u2713" },
+                                        color = if (state == 3) Yellow else Grey,
+                                        fontSize = 11.sp, fontWeight = FontWeight.Bold
+                                    )
+                                }
                             }
-                        }
-                        if (msg.reactions.isNotEmpty() && msg.kind != "poll") {
-                            Row(modifier = Modifier.padding(top = 3.dp, start = 4.dp, end = 4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                msg.reactions.values.groupingBy { it }.eachCount().forEach { (emoji, count) ->
-                                    Box(
-                                        Modifier
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(Segment)
-                                            .border(BorderStroke(1.dp, Hairline), RoundedCornerShape(10.dp))
-                                            .tap { toggleReaction(msg, emoji) }
-                                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                                    ) {
-                                        Text(if (count > 1) "$emoji $count" else emoji, color = Color.White, fontSize = 12.sp)
+                            if (msg.reactions.isNotEmpty() && msg.kind != "poll") {
+                                Row(modifier = Modifier.padding(top = 3.dp, start = 4.dp, end = 4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    msg.reactions.values.groupingBy { it }.eachCount().forEach { (emoji, count) ->
+                                        Box(
+                                            Modifier
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(Segment)
+                                                .border(BorderStroke(1.dp, Hairline), RoundedCornerShape(10.dp))
+                                                .tap { toggleReaction(msg, emoji) }
+                                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                        ) {
+                                            Text(if (count > 1) "$emoji $count" else emoji, color = Color.White, fontSize = 12.sp)
+                                        }
                                     }
                                 }
                             }
@@ -2105,13 +2292,38 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
             }
         }
 
-        replyingTo?.let { replyTarget ->
-            Row(Modifier.fillMaxWidth().background(Card).border(BorderStroke(1.dp, Hairline)).padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        quotingDraft?.let { draftQuote ->
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .background(Card)
+                    .border(BorderStroke(1.dp, Hairline))
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Column(Modifier.weight(1f)) {
-                    Text("Replying to ${nameOf(replyTarget)}", color = Yellow, fontSize = 12.sp)
-                    Text(snippetOf(replyTarget), color = Grey, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("${draftQuote.mode.badge} · ${draftQuote.fromName.ifBlank { "Member" }}", color = Yellow, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        QuoteMode.entries.forEach { mode ->
+                            val active = draftQuote.mode == mode
+                            Text(
+                                mode.label,
+                                color = if (active) Black else Grey,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (active) Yellow else Segment)
+                                    .tap { quotingDraft = draftQuote.copy(mode = mode) }
+                                    .padding(horizontal = 7.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(2.dp))
+                    Text(draftQuote.snippet, color = Grey, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                LinkButton("Cancel", Grey) { replyingTo = null }
+                Spacer(Modifier.width(8.dp))
+                LinkButton("Cancel", Grey) { quotingDraft = null }
             }
         }
 
