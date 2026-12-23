@@ -97,14 +97,20 @@ data class Me(
 data class Person(val uid: String, val username: String, val name: String)
 
 data class PendingCrossQuote(
+    val targetChatId: String,
+    val sourceChatId: String,
     val sourceChatTitle: String,
-    val senderName: String,
-    val preview: String
+    val messageId: String,
+    val modeWire: String,
+    val fromName: String,
+    val kind: String,
+    val snippet: String
 )
 
 data class OpenChatRequest(
     val chat: Convo,
-    val pendingQuote: PendingCrossQuote? = null
+    val pendingQuote: PendingCrossQuote? = null,
+    val highlightId: String = ""
 )
 
 data class Convo(
@@ -634,6 +640,7 @@ fun HomeScreen(auth: FirebaseAuth, user: FirebaseUser, onSignedOut: () -> Unit) 
     }
 
     val current = me
+    val quoteScope = rememberCoroutineScope()
     val activeReq = openReq
     when {
         showBluetooth -> { BackHandler { BluetoothMesh.disconnect(); showBluetooth = false }; BluetoothScreen(current ?: fallbackMe) { showBluetooth = false } }
@@ -652,11 +659,21 @@ fun HomeScreen(auth: FirebaseAuth, user: FirebaseUser, onSignedOut: () -> Unit) 
             ChatScreen(
                 me = current,
                 start = activeReq.chat,
-                pendingQuote = activeReq.pendingQuote,
+                pendingCrossQuote = activeReq.pendingQuote,
                 onConsumePendingQuote = { openReq = activeReq.copy(pendingQuote = null) },
                 onBack = { openReq = null },
-                onOpenChat = { target -> openReq = OpenChatRequest(target) },
-                onQuoteToChat = { target, quote -> openReq = OpenChatRequest(target, quote) }
+                onOpenChat = { target, messageId -> openReq = OpenChatRequest(target, highlightId = messageId) },
+                onStageCrossQuote = { quote ->
+                    quoteScope.launch {
+                        try {
+                            val doc = db().collection("chats").document(quote.targetChatId).get().await()
+                            if (doc.exists()) openReq = OpenChatRequest(convoFrom(doc), quote)
+                        } catch (_: Exception) {
+                            Toast.makeText(context, "Could not open that chat.", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                },
+                initialHighlightId = activeReq.highlightId
             )
         }
         profileChat != null -> {
