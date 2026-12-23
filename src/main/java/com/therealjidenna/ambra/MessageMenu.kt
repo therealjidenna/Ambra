@@ -101,29 +101,29 @@ fun MessageMenu(
         scrimColor = Color.Black.copy(alpha = 0.66f),
         shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp),
         dragHandle = {
-            Box(Modifier.padding(vertical = 10.dp).size(width = 38.dp, height = 4.dp).clip(CircleShape).background(Yellow.copy(alpha = 0.55f)))
+            Box(Modifier.padding(vertical = 8.dp).size(width = 38.dp, height = 4.dp).clip(CircleShape).background(Yellow.copy(alpha = 0.55f)))
         }
     ) {
         Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 14.dp, end = 14.dp, bottom = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 14.dp, end = 14.dp, bottom = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp)
         ) {
             // The selected message
             Row(Modifier.fillMaxWidth(), horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start) {
                 Column(
                     Modifier.widthIn(max = 290.dp).clip(RoundedCornerShape(18.dp)).background(Card)
                         .border(1.dp, Yellow.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
-                        .padding(horizontal = 14.dp, vertical = 9.dp)
+                        .padding(horizontal = 14.dp, vertical = 6.dp)
                 ) {
                     Text(sender, color = Yellow, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                    Text(preview, color = Color.White, fontSize = 15.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    Text(preview, color = Color.White, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
 
             actions.react?.let { react ->
                 Row(
                     Modifier.fillMaxWidth().clip(RoundedCornerShape(32.dp)).background(Segment)
-                        .border(1.dp, Hairline, RoundedCornerShape(32.dp)).padding(horizontal = 6.dp, vertical = 5.dp),
+                        .border(1.dp, Hairline, RoundedCornerShape(32.dp)).padding(horizontal = 6.dp, vertical = 2.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -153,32 +153,28 @@ fun MessageMenu(
                 actions.quote?.let { Triple(Glyph.QUOTE, "Quote", it) },
                 actions.download?.let { Triple(Glyph.DOWNLOAD, "Download", it) },
                 actions.share?.let { Triple(Glyph.SHARE, "Share", it) },
-                actions.info?.let { Triple(Glyph.INFO, "Message info", it) }
+                actions.info?.let { Triple(Glyph.INFO, "Info", it) }
             )
-            compact.chunked(2).forEach { pair ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    pair.forEach { (glyph, title, action) ->
-                        Row(
-                            Modifier.weight(1f).clip(RoundedCornerShape(18.dp)).background(Card)
-                                .border(1.dp, Hairline, RoundedCornerShape(18.dp))
-                                .clickable { finish(action) }.heightIn(min = 52.dp).padding(horizontal = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically
+            compact.chunked(4).forEach { group ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    group.forEach { (glyph, title, action) ->
+                        Column(
+                            Modifier.weight(1f).clip(RoundedCornerShape(16.dp)).background(Card)
+                                .border(1.dp, Hairline, RoundedCornerShape(16.dp))
+                                .clickable { finish(action) }.heightIn(min = 52.dp).padding(horizontal = 2.dp, vertical = 7.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             GlyphIcon(glyph, Yellow)
-                            Spacer(Modifier.width(10.dp))
-                            Text(title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                            Spacer(Modifier.height(3.dp))
+                            Text(title, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
-                    if (pair.size == 1) Spacer(Modifier.weight(1f))
                 }
             }
 
-            Panel(Red.copy(alpha = 0.28f)) {
-                ActionRow(Glyph.TRASH, "Delete for me", "Remove it from your chat only", Red) { confirm = "delete" }
-                if (actions.unsend != null) {
-                    Divider()
-                    ActionRow(Glyph.UNSEND, "Unsend", "Remove it for everyone", Red) { confirm = "unsend" }
-                }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                DangerButton(Glyph.TRASH, "Delete for me", Modifier.weight(1f)) { confirm = "delete" }
+                if (actions.unsend != null) DangerButton(Glyph.UNSEND, "Unsend", Modifier.weight(1f)) { confirm = "unsend" }
             }
         }
     }
@@ -222,32 +218,47 @@ fun MessageMenu(
 private class Row4(val glyph: Glyph, val title: String, val note: String, val action: () -> Unit)
 
 @Composable
-private fun Panel(edge: Color = Hairline, content: @Composable ColumnScope.() -> Unit) {
+private fun Panel(content: @Composable ColumnScope.() -> Unit) {
     Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(Card).border(1.dp, edge, RoundedCornerShape(22.dp)),
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(Card).border(1.dp, Hairline, RoundedCornerShape(22.dp)),
         content = content
     )
 }
 
 @Composable
 private fun Divider() {
-    Box(Modifier.fillMaxWidth().padding(start = 62.dp).height(1.dp).background(Hairline))
+    Box(Modifier.fillMaxWidth().padding(start = 56.dp).height(1.dp).background(Hairline))
 }
 
 @Composable
 private fun ActionRow(glyph: Glyph, title: String, note: String, accent: Color, onClick: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 10.dp),
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(Modifier.size(36.dp).clip(RoundedCornerShape(12.dp)).background(accent.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(32.dp).clip(RoundedCornerShape(10.dp)).background(accent.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
             GlyphIcon(glyph, accent)
         }
         Spacer(Modifier.width(12.dp))
         Column {
-            Text(title, color = if (accent == Red) Red else Color.White, fontSize = 16.sp, fontWeight = FontWeight.Medium)
-            Text(note, color = Grey, fontSize = 12.sp)
+            Text(title, color = Color.White, fontSize = 15.sp, lineHeight = 19.sp, fontWeight = FontWeight.Medium)
+            Text(note, color = Grey, fontSize = 11.sp, lineHeight = 14.sp)
         }
+    }
+}
+
+@Composable
+private fun DangerButton(glyph: Glyph, title: String, modifier: Modifier, onClick: () -> Unit) {
+    Row(
+        modifier.clip(RoundedCornerShape(16.dp)).background(Red.copy(alpha = 0.10f))
+            .border(1.dp, Red.copy(alpha = 0.30f), RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick).heightIn(min = 48.dp).padding(horizontal = 8.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        GlyphIcon(glyph, Red)
+        Spacer(Modifier.width(8.dp))
+        Text(title, color = Red, fontSize = 14.sp, fontWeight = FontWeight.Medium)
     }
 }
 
@@ -262,7 +273,7 @@ private fun ReactionButton(emoji: String?, selected: Boolean, onClick: () -> Uni
         label = "reaction"
     )
     Box(
-        Modifier.size(46.dp).graphicsLayer { scaleX = scale; scaleY = scale }.clip(CircleShape)
+        Modifier.size(44.dp).graphicsLayer { scaleX = scale; scaleY = scale }.clip(CircleShape)
             .background(if (selected) Yellow.copy(alpha = 0.25f) else Color.Transparent)
             .border(1.dp, if (selected) Yellow else Color.Transparent, CircleShape)
             .clickable(interactionSource = touch, indication = null, onClick = onClick),
