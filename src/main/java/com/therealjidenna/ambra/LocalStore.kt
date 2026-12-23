@@ -233,7 +233,11 @@ object LocalStore {
         if (file.exists()) {
             val opened = runCatching {
                 val obj = JSONObject(file.readText())
-                Crypto.decrypt(uid, obj.getString("iv"), unb64(obj.getString("body")), obj.getString("key"))
+                val iv = obj.optString("iv", "")
+                val body = obj.optString("body", "")
+                val key = obj.optString("key", "")
+                if (iv.isBlank() || body.isBlank() || key.isBlank()) null
+                else Crypto.decrypt(uid, iv, unb64(body), key)
             }.getOrNull()
             if (opened != null) {
                 val key = SecretKeySpec(opened, "AES")
@@ -243,7 +247,7 @@ object LocalStore {
         }
         val raw = ByteArray(32).also { SecureRandom().nextBytes(it) }
         val sealed = Crypto.encrypt(raw, mapOf(uid to Crypto.publicKey(uid)))
-        val wrapped = sealed.keys[uid] ?: throw IllegalStateException("No key")
+        val wrapped = sealed.keys[uid] ?: error("No wrapped master key for $uid")
         val obj = JSONObject().apply {
             put("iv", sealed.iv)
             put("body", b64(sealed.body))
@@ -266,7 +270,7 @@ object LocalStore {
         val cipher = Cipher.getInstance(AES)
         cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, unb64(iv)))
         cipher.doFinal(body)
-    } catch (e: Exception) {
+    } catch (_: Exception) {
         null
     }
 
@@ -286,7 +290,8 @@ object LocalStore {
             val master = masterKey(context, uid)
             for (i in 0 until array.length()) {
                 val obj = array.getJSONObject(i)
-                val id = obj.getString("id")
+                val id = obj.optString("id", "")
+                if (id.isEmpty()) continue
                 val exp = obj.optLong("exp", 0L)
                 val bodyFile = File(chatDir(context, uid, chatId), "$id.bin")
                 if (exp in 1..now) {
@@ -298,10 +303,11 @@ object LocalStore {
                     changed = true
                     continue
                 }
-                val from = obj.getString("from")
+                val from = obj.optString("from", "")
                 val at = obj.optLong("at", 0L)
                 val kind = obj.optString("kind", "text")
-                val iv = obj.getString("iv")
+                val iv = obj.optString("iv", "")
+                if (iv.isBlank()) continue
                 val bytes = bodyFile.readBytes()
                 val isNew = obj.optInt("v", 1) >= 2
 
@@ -310,7 +316,9 @@ object LocalStore {
                     keptJson.put(obj)
                     out.add(StoredMessage(id, from, at, kind, plain, exp, obj.optString("reply", "")))
                 } else {
-                    val plain = Crypto.decrypt(uid, iv, bytes, obj.getString("key")) ?: continue
+                    val legacyKey = obj.optString("key", "")
+                    if (legacyKey.isBlank()) continue
+                    val plain = Crypto.decrypt(uid, iv, bytes, legacyKey) ?: continue
                     val sealed = aesEncrypt(master, plain)
                     bodyFile.writeBytes(sealed.second)
                     val upgraded = JSONObject(obj.toString()).apply {
@@ -323,11 +331,11 @@ object LocalStore {
                     out.add(StoredMessage(id, from, at, kind, plain, exp, obj.optString("reply", "")))
                 }
             }
-            if (changed) file.writeText(keptJson.toString())
+            if (changed) runCatching { file.writeText(keptJson.toString()) }
             val sorted = out.sortedBy { it.atMillis }
             memory[memoryKey(uid, chatId)] = sorted
             sorted
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             emptyList()
         }
     }
@@ -365,7 +373,7 @@ object LocalStore {
             put("reply", message.replyTo)
         }
         nextArray.put(entry)
-        index.writeText(nextArray.toString())
+        runCatching { index.writeText(nextArray.toString()) }
 
         val key = memoryKey(uid, chatId)
         memory[key]?.let { current ->
@@ -376,7 +384,7 @@ object LocalStore {
     @Synchronized
     fun remove(context: Context, uid: String, chatId: String, messageId: String) {
         val dir = chatDir(context, uid, chatId)
-        File(dir, "$messageId.bin").delete()
+        runCatching { File(dir, "$messageId.bin").delete() }
         val key = memoryKey(uid, chatId)
         memory[key]?.let { current -> memory[key] = current.filter { it.id != messageId } }
         val index = indexFile(context, uid, chatId)
@@ -400,16 +408,19 @@ object LocalStore {
 
     @Synchronized
     fun clearAll(context: Context, uid: String) {
-        val dir = File(context.filesDir, "ambra_local")
-        val user = File(dir, uid)
+        val user = File(File(context.filesDir, "ambra_local"), uid)
         if (user.exists()) {
             user.listFiles()?.forEach { child ->
                 if (child.name != "me.json" && child.name != "chats_cache.json" && child.name != "avatars_cache.json") {
-                    child.deleteRecursively()
+                    runCatching { child.deleteRecursively() }
                 }
             }
         }
         masterKeys.remove(uid)
-        memory.keys.removeAll { it.startsWith("$uid/") }
+        val prefix = "$uid/"
+        val it = memory.keys.iterator()
+        while (it.hasNext()) {
+            if (it.next().startsWith(prefix)) it.remove()
+        }
     }
 }
