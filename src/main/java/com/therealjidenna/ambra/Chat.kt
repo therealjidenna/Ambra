@@ -15,6 +15,7 @@ import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
 import android.util.Base64
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -75,7 +76,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
@@ -107,8 +107,8 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import android.widget.Toast
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 import kotlin.math.sqrt
 
@@ -146,11 +146,30 @@ private enum class QuoteMode(val wire: String, val badge: String, val label: Str
 
 private data class QuoteRef(
     val messageId: String,
+    val chatId: String = "",
+    val chatTitle: String = "",
     val mode: QuoteMode = QuoteMode.QUOTE,
     val fromName: String = "",
     val kind: String = "text",
     val snippet: String = ""
 )
+
+object CrossChatQuoteBridge {
+    private val pendingDrafts = ConcurrentHashMap<String, QuoteRef>()
+    private val pendingHighlights = ConcurrentHashMap<String, String>()
+
+    fun stageDraft(targetChatId: String, ref: QuoteRef) {
+        pendingDrafts[targetChatId] = ref
+    }
+
+    fun consumeDraft(targetChatId: String): QuoteRef? = pendingDrafts.remove(targetChatId)
+
+    fun stageHighlight(chatId: String, messageId: String) {
+        pendingHighlights[chatId] = messageId
+    }
+
+    fun consumeHighlight(chatId: String): String = pendingHighlights.remove(chatId).orEmpty()
+}
 
 @Composable
 fun PhotoViewer(bytes: ByteArray, onClose: () -> Unit) {
@@ -408,9 +427,9 @@ private fun shrinkPhoto(bytes: ByteArray): ByteArray? {
     return out.toByteArray()
 }
 
-private val chatCaches = java.util.concurrent.ConcurrentHashMap<String, MutableMap<String, Pair<String, Message>>>()
-private val keyCache = java.util.concurrent.ConcurrentHashMap<String, String>()
-private val keyFetchedAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+private val chatCaches = ConcurrentHashMap<String, MutableMap<String, Pair<String, Message>>>()
+private val keyCache = ConcurrentHashMap<String, String>()
+private val keyFetchedAt = ConcurrentHashMap<String, Long>()
 
 /** A friend's key changes when they reinstall, so a saved copy is only trusted this long. */
 private const val KEY_CACHE_MILLIS = 60_000L
@@ -741,7 +760,12 @@ private fun SwipeToQuoteRow(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
+fun ChatScreen(
+    me: Me,
+    start: Convo,
+    onBack: () -> Unit,
+    onOpenChat: (Convo) -> Unit = {}
+) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val storageMode = remember { LocalStore.mode(context, me.uid) }
@@ -789,6 +813,9 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
     var attachOpen by remember { mutableStateOf(false) }
     var viewingPhoto by remember { mutableStateOf<ByteArray?>(null) }
     var quotingDraft by remember { mutableStateOf<QuoteRef?>(null) }
+    var crossQuoteMsg by remember { mutableStateOf<Message?>(null) }
+    var crossQuoteTargets by remember { mutableStateOf(listOf<Convo>()) }
+    var crossQuoteNote by remember { mutableStateOf("") }
     var highlightedMsgId by remember { mutableStateOf("") }
     val quoteMap = remember { mutableStateMapOf<String, QuoteRef>() }
     val atMap = remember { mutableStateMapOf<String, Long>() }
@@ -828,7 +855,6 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
     var slideDy by remember { mutableStateOf(0f) }
     val levels = remember { mutableStateListOf<Float>() }
     val haptic = LocalHapticFeedback.current
-    val focusManager = LocalFocusManager.current
     val density = LocalDensity.current
     val cancelPx = with(density) { 90.dp.toPx() }
     val lockPx = with(density) { 68.dp.toPx() }
@@ -837,7 +863,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
     var sharedNotes by remember { mutableStateOf(listOf<SharedNote>()) }
     var noteDraft by remember { mutableStateOf("") }
 
-    val cache = remember(start.id) { chatCaches.getOrPut(start.id) { java.util.concurrent.ConcurrentHashMap<String, Pair<String, Message>>() } }
+    val cache = remember(start.id) { chatCaches.getOrPut(start.id) { ConcurrentHashMap() } }
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     val isAdmin = chat.group && chat.admin == me.uid
@@ -848,11 +874,23 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
     fun buildQuoteRef(msg: Message, mode: QuoteMode): QuoteRef =
         QuoteRef(
             messageId = msg.id,
+            chatId = chat.id,
+            chatTitle = chat.title(me.uid),
             mode = mode,
             fromName = nameOf(msg),
             kind = msg.kind,
             snippet = snippetOf(msg)
         )
+
+    LaunchedEffect(start.id) {
+        CrossChatQuoteBridge.consumeDraft(start.id)?.let { staged ->
+            quotingDraft = staged
+        }
+        val pendingId = CrossChatQuoteBridge.consumeHighlight(start.id)
+        if (pendingId.isNotEmpty()) {
+            highlightedMsgId = pendingId
+        }
+    }
 
     LaunchedEffect(highlightedMsgId) {
         if (highlightedMsgId.isNotEmpty()) {
@@ -882,15 +920,18 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
         presenceText(AppSettings.presence(context), peerShow, peerOnline, peerSeen, nowTick)
     }
 
-    LaunchedEffect(forwardingMsg) {
-        if (forwardingMsg == null) return@LaunchedEffect
+    LaunchedEffect(forwardingMsg, crossQuoteMsg) {
+        if (forwardingMsg == null && crossQuoteMsg == null) return@LaunchedEffect
         try {
             val snap = withTimeout(20_000) {
                 db().collection("chats").whereArrayContains("members", me.uid).get().await()
             }
-            forwardTargets = snap.documents.map { convoFrom(it) }.filter { it.id != chat.id }
+            val convos = snap.documents.map { convoFrom(it) }.filter { it.id != chat.id }
+            forwardTargets = convos
+            crossQuoteTargets = convos
         } catch (_: Exception) {
-            forwardNote = "Could not load your chats."
+            if (forwardingMsg != null) forwardNote = "Could not load your chats."
+            if (crossQuoteMsg != null) crossQuoteNote = "Could not load your chats."
         }
     }
 
@@ -996,6 +1037,8 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
         val replyId = activeQuote?.messageId.orEmpty()
         if (activeQuote != null && replyId.isNotEmpty()) {
             msgPayload["replyTo"] = replyId
+            msgPayload["quoteChatId"] = activeQuote.chatId.ifBlank { chat.id }
+            msgPayload["quoteChatTitle"] = activeQuote.chatTitle.ifBlank { chat.title(me.uid) }
             msgPayload["quoteMode"] = activeQuote.mode.wire
             msgPayload["quoteFrom"] = activeQuote.fromName
             msgPayload["quoteKind"] = activeQuote.kind
@@ -1289,7 +1332,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
         localMessages = withContext(Dispatchers.IO) {
             LocalStore.load(context, me.uid, start.id).map { stored ->
                 if (stored.replyTo.isNotEmpty()) {
-                    quoteMap.putIfAbsent(stored.id, QuoteRef(stored.replyTo, QuoteMode.REPLY))
+                    quoteMap.putIfAbsent(stored.id, QuoteRef(stored.replyTo, start.id, start.title(me.uid), QuoteMode.REPLY))
                 }
                 atMap[stored.id] = stored.atMillis
                 when (stored.kind) {
@@ -1369,6 +1412,8 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                 if (replyId.isNotEmpty()) {
                     quoteMap[doc.id] = QuoteRef(
                         messageId = replyId,
+                        chatId = doc.getString("quoteChatId").orEmpty().ifBlank { chat.id },
+                        chatTitle = doc.getString("quoteChatTitle").orEmpty(),
                         mode = QuoteMode.fromWire(doc.getString("quoteMode")),
                         fromName = doc.getString("quoteFrom").orEmpty(),
                         kind = doc.getString("quoteKind") ?: "text",
@@ -1444,11 +1489,15 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
     var firstScrollDone by remember { mutableStateOf(false) }
     LaunchedEffect(messages.size) {
         if (messages.isNotEmpty()) {
+            val targetIdx = if (highlightedMsgId.isNotEmpty()) {
+                val idx = messages.indexOfFirst { it.id == highlightedMsgId }
+                if (idx >= 0) idx + 1 else messages.size
+            } else messages.size
             if (!firstScrollDone) {
-                listState.scrollToItem(messages.size)
+                listState.scrollToItem(targetIdx)
                 firstScrollDone = true
             } else {
-                listState.animateScrollToItem(messages.size)
+                listState.animateScrollToItem(targetIdx)
             }
         }
     }
@@ -2035,6 +2084,28 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
             ) { infoMsg = null }
         }
 
+        val crossQuoteSource = crossQuoteMsg
+        if (crossQuoteSource != null) {
+            Column(Modifier.fillMaxWidth().background(Card).border(BorderStroke(1.dp, Hairline)).padding(horizontal = 16.dp, vertical = 10.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("QUOTE INTO ANOTHER CHAT", color = Yellow, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.5.sp)
+                    LinkButton("Close", Grey) { crossQuoteMsg = null; crossQuoteNote = "" }
+                }
+                if (crossQuoteNote.isNotEmpty()) Text(crossQuoteNote, color = Yellow, fontSize = 13.sp)
+                if (crossQuoteTargets.isEmpty()) Text("No other chats yet.", color = Grey, fontSize = 13.sp)
+                Column(Modifier.heightIn(max = 220.dp).verticalScroll(rememberScrollState())) {
+                    crossQuoteTargets.forEach { target ->
+                        Text(target.title(me.uid), color = Color.White, fontSize = 16.sp, modifier = Modifier.fillMaxWidth().tap {
+                            CrossChatQuoteBridge.stageDraft(target.id, buildQuoteRef(crossQuoteSource, QuoteMode.QUOTE))
+                            crossQuoteMsg = null
+                            crossQuoteNote = ""
+                            onOpenChat(target)
+                        }.padding(vertical = 8.dp))
+                    }
+                }
+            }
+        }
+
         val forwardMsg = forwardingMsg
         if (forwardMsg != null) {
             Column(Modifier.fillMaxWidth().background(Card).border(BorderStroke(1.dp, Hairline)).padding(horizontal = 16.dp, vertical = 10.dp)) {
@@ -2147,9 +2218,11 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                                 Column {
                                     val quotedRef = quoteMap[msg.id]
                                     if (quotedRef != null) {
-                                        val quoted = messages.firstOrNull { it.id == quotedRef.messageId }
+                                        val isCrossChat = quotedRef.chatId.isNotEmpty() && quotedRef.chatId != chat.id
+                                        val quoted = if (!isCrossChat) messages.firstOrNull { it.id == quotedRef.messageId } else null
                                         val author = quoted?.let(::nameOf) ?: quotedRef.fromName.ifBlank { "Member" }
                                         val preview = quoted?.let(::snippetOf) ?: quotedRef.snippet.ifBlank { "Post unavailable" }
+                                        val sourceLabel = if (isCrossChat && quotedRef.chatTitle.isNotBlank()) " · ${quotedRef.chatTitle}" else ""
                                         Column(
                                             Modifier
                                                 .fillMaxWidth()
@@ -2157,10 +2230,21 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                                                 .background(Black.copy(alpha = 0.45f))
                                                 .border(BorderStroke(1.dp, Hairline), RoundedCornerShape(14.dp))
                                                 .tap {
-                                                    val targetIndex = shownMessages.indexOfFirst { it.id == quotedRef.messageId }
-                                                    if (targetIndex >= 0) {
-                                                        highlightedMsgId = quotedRef.messageId
-                                                        scope.launch { listState.animateScrollToItem(targetIndex + 1) }
+                                                    if (!isCrossChat) {
+                                                        val targetIndex = shownMessages.indexOfFirst { it.id == quotedRef.messageId }
+                                                        if (targetIndex >= 0) {
+                                                            highlightedMsgId = quotedRef.messageId
+                                                            scope.launch { listState.animateScrollToItem(targetIndex + 1) }
+                                                        }
+                                                    } else {
+                                                        CrossChatQuoteBridge.stageHighlight(quotedRef.chatId, quotedRef.messageId)
+                                                        onOpenChat(
+                                                            Convo(
+                                                                id = quotedRef.chatId,
+                                                                group = true,
+                                                                groupName = quotedRef.chatTitle.ifBlank { "Chat" }
+                                                            )
+                                                        )
                                                     }
                                                 }
                                                 .padding(horizontal = 10.dp, vertical = 7.dp)
@@ -2174,7 +2258,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                                                         .background(if (quotedRef.mode == QuoteMode.QUOTE) Yellow else Grey)
                                                 )
                                                 Spacer(Modifier.width(6.dp))
-                                                Text("${quotedRef.mode.badge} · $author", color = Yellow, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                                Text("${quotedRef.mode.badge} · $author$sourceLabel", color = Yellow, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             }
                                             Spacer(Modifier.height(3.dp))
                                             Text(preview, color = Color.White.copy(alpha = 0.85f), fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -2346,7 +2430,8 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
             ) {
                 Column(Modifier.weight(1f)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("${draftQuote.mode.badge} · ${draftQuote.fromName.ifBlank { "Member" }}", color = Yellow, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        val via = if (draftQuote.chatId.isNotBlank() && draftQuote.chatId != chat.id && draftQuote.chatTitle.isNotBlank()) " · ${draftQuote.chatTitle}" else ""
+                        Text("${draftQuote.mode.badge} · ${draftQuote.fromName.ifBlank { "Member" }}$via", color = Yellow, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         QuoteMode.entries.forEach { mode ->
                             val active = draftQuote.mode == mode
                             Text(
