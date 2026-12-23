@@ -96,6 +96,17 @@ data class Me(
 
 data class Person(val uid: String, val username: String, val name: String)
 
+data class PendingCrossQuote(
+    val sourceChatTitle: String,
+    val senderName: String,
+    val preview: String
+)
+
+data class OpenChatRequest(
+    val chat: Convo,
+    val pendingQuote: PendingCrossQuote? = null
+)
+
 data class Convo(
     val id: String,
     val group: Boolean,
@@ -536,7 +547,7 @@ fun HomeScreen(auth: FirebaseAuth, user: FirebaseUser, onSignedOut: () -> Unit) 
     var needsStoragePick by remember(user.uid) { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     var attempt by remember { mutableStateOf(0) }
-    var open by remember { mutableStateOf<Convo?>(null) }
+    var openReq by remember { mutableStateOf<OpenChatRequest?>(null) }
     var newGroup by remember { mutableStateOf(false) }
     var profileChat by remember { mutableStateOf<Convo?>(null) }
     var showAccount by remember { mutableStateOf(false) }
@@ -623,7 +634,7 @@ fun HomeScreen(auth: FirebaseAuth, user: FirebaseUser, onSignedOut: () -> Unit) 
     }
 
     val current = me
-    val openChat = open
+    val activeReq = openReq
     when {
         showBluetooth -> { BackHandler { BluetoothMesh.disconnect(); showBluetooth = false }; BluetoothScreen(current ?: fallbackMe) { showBluetooth = false } }
         current == null && needsName -> UsernameScreen(auth, user, onSignedOut) { claimed ->
@@ -636,36 +647,39 @@ fun HomeScreen(auth: FirebaseAuth, user: FirebaseUser, onSignedOut: () -> Unit) 
             if (error.isEmpty()) Text("Connecting...", color = Grey, fontSize = 17.sp)
             else { ErrorText(error); Spacer(Modifier.height(12.dp)); LinkButton("Use Bluetooth (Offline)", Yellow) { showBluetooth = true }; LinkButton("Try again") { attempt++ }; LinkButton("Log out") { auth.signOut(); onSignedOut() } }
         }
-        openChat != null -> key(openChat.id) {
-            BackHandler { open = null }
+        activeReq != null -> key(activeReq.chat.id) {
+            BackHandler { openReq = null }
             ChatScreen(
                 me = current,
-                start = openChat,
-                onBack = { open = null },
-                onOpenChat = { target -> open = target }
+                start = activeReq.chat,
+                pendingQuote = activeReq.pendingQuote,
+                onConsumePendingQuote = { openReq = activeReq.copy(pendingQuote = null) },
+                onBack = { openReq = null },
+                onOpenChat = { target -> openReq = OpenChatRequest(target) },
+                onQuoteToChat = { target, quote -> openReq = OpenChatRequest(target, quote) }
             )
         }
         profileChat != null -> {
             val chatForProfile = profileChat!!
             BackHandler { profileChat = null }
-            ContactProfileScreen(chatForProfile, current.uid, { profileChat = null }) { profileChat = null; open = chatForProfile }
+            ContactProfileScreen(chatForProfile, current.uid, { profileChat = null }) { profileChat = null; openReq = OpenChatRequest(chatForProfile) }
         }
         showNewChat -> {
             BackHandler { showNewChat = false }
-            NewMessageScreen(current, { showNewChat = false }, { showNewChat = false; newGroup = true }, { showNewChat = false; showBroadcast = true }, { showNewChat = false; showBluetooth = true }) { showNewChat = false; open = it }
+            NewMessageScreen(current, { showNewChat = false }, { showNewChat = false; newGroup = true }, { showNewChat = false; showBroadcast = true }, { showNewChat = false; showBluetooth = true }) { showNewChat = false; openReq = OpenChatRequest(it) }
         }
-        newGroup -> { BackHandler { newGroup = false }; NewGroupScreen(current, { newGroup = false }) { newGroup = false; open = it } }
+        newGroup -> { BackHandler { newGroup = false }; NewGroupScreen(current, { newGroup = false }) { newGroup = false; openReq = OpenChatRequest(it) } }
         showUpdates -> { BackHandler { showUpdates = false }; UpdatesScreen(current) { showUpdates = false } }
         showBroadcast -> { BackHandler { showBroadcast = false }; BroadcastScreen(current) { showBroadcast = false } }
         showAdmin -> { BackHandler { showAdmin = false }; AdminScreen(current) { showAdmin = false } }
         showAccount -> { BackHandler { showAccount = false }; AccountScreen(auth, user, current, { updated -> me = updated; LocalStore.saveMe(context, updated) }, { showAccount = false }, onSignedOut) { showAdmin = true } }
-        showStarred -> { BackHandler { showStarred = false }; StarredScreen(current, { showStarred = false }) { showStarred = false; showSettings = false; open = it } }
+        showStarred -> { BackHandler { showStarred = false }; StarredScreen(current, { showStarred = false }) { showStarred = false; showSettings = false; openReq = OpenChatRequest(it) } }
         showSettings -> { BackHandler { showSettings = false }; SettingsScreen(current, adminUser, { showSettings = false }, { showAccount = true }, { showStarred = true }) { showAdmin = true } }
         showMyProfile -> {
             BackHandler { showMyProfile = false }
             MyProfileScreen(current, adminUser, { showMyProfile = false }, { showSettings = true }, { showAccount = true }, { showAdmin = true }) { updated -> me = updated; LocalStore.saveMe(context, updated) }
         }
-        else -> ChatListScreen(current, { showSettings = true }, { showMyProfile = true }, { showBluetooth = true }, { showUpdates = true }, { newGroup = true }, { showNewChat = true }, { showBroadcast = true }, { showStarred = true }, { profileChat = it }) { open = it }
+        else -> ChatListScreen(current, { showSettings = true }, { showMyProfile = true }, { showBluetooth = true }, { showUpdates = true }, { newGroup = true }, { showNewChat = true }, { showBroadcast = true }, { showStarred = true }, { profileChat = it }) { openReq = OpenChatRequest(it) }
     }
 }
 
