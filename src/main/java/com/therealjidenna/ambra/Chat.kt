@@ -107,6 +107,7 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import android.widget.Toast
 import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.sqrt
@@ -781,6 +782,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
     var addingMember by remember { mutableStateOf(false) }
     var addMemberInput by remember { mutableStateOf("") }
     var selectedMsg by remember { mutableStateOf<Message?>(null) }
+    var infoMsg by remember { mutableStateOf<Message?>(null) }
     var lastTypingPing by remember { mutableStateOf(0L) }
 
     var schedulePickerOpen by remember { mutableStateOf(false) }
@@ -1968,35 +1970,69 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
             }
         }
 
-        val activeActionMsg = selectedMsg
-        AnimatedVisibility(visible = activeActionMsg != null) {
-            if (activeActionMsg != null) {
-                Column(Modifier.fillMaxWidth().background(Card).border(BorderStroke(1.dp, Yellow.copy(alpha = 0.35f))).padding(horizontal = 20.dp, vertical = 10.dp)) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                        QUICK_REACTIONS.forEach { emoji -> Text(emoji, fontSize = 22.sp, modifier = Modifier.tap { toggleReaction(activeActionMsg, emoji) }) }
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        LinkButton("Quote", Yellow) { quotingDraft = buildQuoteRef(activeActionMsg, QuoteMode.QUOTE); selectedMsg = null }
-                        Spacer(Modifier.width(14.dp)); LinkButton("Reply", Yellow) { quotingDraft = buildQuoteRef(activeActionMsg, QuoteMode.REPLY); selectedMsg = null }
-                        if (activeActionMsg.from == me.uid) {
-                            Spacer(Modifier.width(14.dp)); LinkButton("Thread", Yellow) { quotingDraft = buildQuoteRef(activeActionMsg, QuoteMode.THREAD); selectedMsg = null }
-                        }
-                        Spacer(Modifier.width(14.dp)); LinkButton("Forward", Yellow) { forwardNote = ""; forwardingMsg = activeActionMsg; selectedMsg = null }
-                        Spacer(Modifier.width(14.dp)); LinkButton(if (activeActionMsg.id in starredIds) "Unstar" else "Star", Yellow) { toggleStar(activeActionMsg) }
-                    }
-                    Spacer(Modifier.height(4.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (activeActionMsg.text.isNotEmpty()) { LinkButton("Copy", Yellow) { clipboard.setText(AnnotatedString(activeActionMsg.text)); selectedMsg = null }; Spacer(Modifier.width(14.dp)) }
-                        if (activeActionMsg.from == me.uid && activeActionMsg.kind == "text" && activeActionMsg.text.isNotEmpty()) {
-                            LinkButton("Edit", Yellow) { editingMsg = activeActionMsg; draft = activeActionMsg.text; selectedMsg = null }; Spacer(Modifier.width(14.dp))
-                        }
-                        LinkButton("Delete for me", Red) { deleteForMe(activeActionMsg) }
-                        if (activeActionMsg.from == me.uid) { Spacer(Modifier.width(14.dp)); LinkButton("Unsend", Red) { unsendForEveryone(activeActionMsg) } }
-                        Spacer(Modifier.width(14.dp)); LinkButton("Close", Grey) { selectedMsg = null }
-                    }
-                }
+        // Looked up again so the menu follows edits and closes if the message disappears.
+        val menuMsg = selectedMsg?.let { picked -> messages.firstOrNull { it.id == picked.id } }
+        if (menuMsg != null) {
+            val own = menuMsg.from == me.uid
+            val canSend = !blocked && memberOfChat
+            val isMedia = menuMsg.kind == "photo" || menuMsg.kind == "audio" || menuMsg.kind == "document"
+            val fileName: String
+            val fileBytes: ByteArray?
+            val raw = menuMsg.mediaBytes
+            when {
+                !isMedia || raw == null -> { fileName = ""; fileBytes = null }
+                menuMsg.kind == "document" -> { fileName = unpackDocName(raw); fileBytes = unpackDocData(raw) }
+                menuMsg.kind == "photo" -> { fileName = "Ambra_${menuMsg.id}.jpg"; fileBytes = raw }
+                else -> { fileName = "Ambra_${menuMsg.id}.m4a"; fileBytes = raw }
             }
+            fun answer(mode: QuoteMode): (() -> Unit)? =
+                if (canSend) ({ quotingDraft = buildQuoteRef(menuMsg, mode) }) else null
+
+            MessageMenu(
+                sender = nameOf(menuMsg),
+                preview = snippetOf(menuMsg),
+                mine = own,
+                saved = menuMsg.id in starredIds,
+                myReaction = menuMsg.reactions[me.uid],
+                quickReactions = QUICK_REACTIONS,
+                onDismiss = { selectedMsg = null },
+                actions = MenuActions(
+                    // Poll votes are stored as reactions, so polls have no emoji bar.
+                    react = if (menuMsg.kind == "poll") null else ({ emoji -> toggleReaction(menuMsg, emoji) }),
+                    reply = answer(QuoteMode.REPLY),
+                    thread = answer(QuoteMode.THREAD),
+                    quote = answer(QuoteMode.QUOTE),
+                    forward = if (menuMsg.kind == "poll") null else ({ forwardNote = ""; forwardingMsg = menuMsg }),
+                    toggleSave = { toggleStar(menuMsg) },
+                    copy = if (!isMedia && menuMsg.text.isNotEmpty()) ({ clipboard.setText(AnnotatedString(menuMsg.text)) }) else null,
+                    edit = if (own && canSend && menuMsg.kind == "text") ({ editingMsg = menuMsg; draft = menuMsg.text }) else null,
+                    download = fileBytes?.let { data ->
+                        {
+                            val note = if (menuMsg.kind == "photo") savePhotoToGallery(context, data) else saveToDownloads(context, fileName, data)
+                            Toast.makeText(context, note, Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    share = fileBytes?.let { data -> { if (!shareFile(context, fileName, data)) status = "Could not share the file." } },
+                    info = if (own) ({ infoMsg = menuMsg }) else null,
+                    deleteForMe = { deleteForMe(menuMsg) },
+                    unsend = if (own) ({ unsendForEveryone(menuMsg) }) else null
+                )
+            )
+        }
+
+        infoMsg?.let { msg ->
+            val sentAt = atMap[msg.id] ?: 0L
+            val receipts = AppSettings.readReceipts(context)
+            val people = chat.members.filter { it != me.uid }.map { uid ->
+                val delivered = sentAt > 0L && ((chat.deliveredMillis[uid] ?: 0L) >= sentAt || (chat.lastReadMillis[uid] ?: 0L) >= sentAt)
+                val read = sentAt > 0L && receipts && (chat.seenMillis[uid] ?: 0L) >= sentAt
+                val state = when { read -> "Read"; delivered -> "Delivered"; sentAt > 0L -> "Sent"; else -> "Sending" }
+                (chat.names[uid] ?: chat.usernames[uid] ?: "Contact") to state
+            }
+            MessageInfoDialog(
+                if (sentAt > 0L) SimpleDateFormat("d MMM, h:mm a", Locale.getDefault()).format(Date(sentAt)) else "Sending...",
+                people
+            ) { infoMsg = null }
         }
 
         val forwardMsg = forwardingMsg
@@ -2060,7 +2096,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
             items(shownMessages, key = { it.id }) { msg ->
                 val mine = msg.from == me.uid
                 val senderName = if (chat.group && !mine) chat.names[msg.from] ?: chat.usernames[msg.from] ?: "Member" else ""
-                val isHighlighted = highlightedMsgId == msg.id
+                val isHighlighted = highlightedMsgId == msg.id || selectedMsg?.id == msg.id
                 var entered by remember(msg.id) { mutableStateOf(!firstScrollDone) }
                 LaunchedEffect(msg.id) { entered = true }
 
@@ -2104,7 +2140,7 @@ fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
                                     )
                                     .combinedClickable(
                                         onClick = { val bytes = msg.mediaBytes; if (msg.kind == "audio") playAudio(msg) else if (msg.kind == "document") openDocument(msg) else if (msg.kind == "photo" && bytes != null) viewingPhoto = bytes },
-                                        onLongClick = { selectedMsg = msg }
+                                        onLongClick = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); selectedMsg = msg }
                                     )
                                     .padding(if (msg.photo != null) 6.dp else 12.dp)
                             ) {
