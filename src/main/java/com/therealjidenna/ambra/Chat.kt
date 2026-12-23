@@ -408,13 +408,18 @@ private fun shrinkPhoto(bytes: ByteArray): ByteArray? {
 
 private val chatCaches = java.util.concurrent.ConcurrentHashMap<String, MutableMap<String, Pair<String, Message>>>()
 private val keyCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+private val keyFetchedAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+/** A friend's key changes when they reinstall, so a saved copy is only trusted this long. */
+private const val KEY_CACHE_MILLIS = 60_000L
 
 fun withMyKey(myUid: String, keys: Map<String, String>): Map<String, String> =
     keys + (myUid to Crypto.publicKey(myUid))
 
 suspend fun publicKeysFor(uids: List<String>): Map<String, String> = withTimeout(20_000) {
     val wanted = uids.distinct()
-    val missing = wanted.filter { keyCache[it] == null }
+    val now = System.currentTimeMillis()
+    val missing = wanted.filter { keyCache[it] == null || now - (keyFetchedAt[it] ?: 0L) > KEY_CACHE_MILLIS }
     if (missing.isNotEmpty()) {
         coroutineScope {
             missing.map { uid ->
@@ -424,7 +429,10 @@ suspend fun publicKeysFor(uids: List<String>): Map<String, String> = withTimeout
                     if (username.isNotEmpty()) {
                         val keyDoc = db().collection("usernames").document(username).get().await()
                         val key = keyDoc.getString("publicKey")
-                        if (!key.isNullOrBlank()) keyCache[uid] = key
+                        if (!key.isNullOrBlank()) {
+                            keyCache[uid] = key
+                            keyFetchedAt[uid] = System.currentTimeMillis()
+                        }
                     }
                 }
             }.awaitAll()
