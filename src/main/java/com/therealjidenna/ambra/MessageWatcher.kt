@@ -26,7 +26,7 @@ import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
-/** Paste your Cloudflare Worker address here, with no slash at the end. */
+/** Cloudflare Worker base URL, with no trailing slash. */
 private const val WORKER_URL = "https://ambra-push.tonyexclusivelybranded.workers.dev"
 
 private const val MESSAGE_CHANNEL = "ambra_messages"
@@ -57,7 +57,7 @@ private fun callWorker(path: String, body: JSONObject): Boolean {
             connection.doOutput = true
             connection.setRequestProperty("Authorization", "Bearer $idToken")
             connection.setRequestProperty("Content-Type", "application/json")
-            connection.outputStream.use { it.write(body.toString().toByteArray()) }
+            connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
             connection.responseCode == 200
         } finally {
             connection.disconnect()
@@ -66,16 +66,17 @@ private fun callWorker(path: String, body: JSONObject): Boolean {
 }
 
 private fun registerToken(token: String) {
+    if (token.isBlank()) return
     pushScope.launch { callWorker("/register", JSONObject().put("token", token)) }
 }
 
 private fun makeChannels(context: Context) {
-    val manager = context.getSystemService(NotificationManager::class.java)
+    val manager = context.getSystemService(NotificationManager::class.java) ?: return
     manager.createNotificationChannel(
         NotificationChannel(MESSAGE_CHANNEL, "Messages", NotificationManager.IMPORTANCE_HIGH)
     )
     // Removes the old "Listening for new messages" category.
-    manager.deleteNotificationChannel(OLD_WATCH_CHANNEL)
+    runCatching { manager.deleteNotificationChannel(OLD_WATCH_CHANNEL) }
 }
 
 private fun prefsFor(context: Context, uid: String): SharedPreferences =
@@ -86,8 +87,10 @@ private fun markDelivered(uid: String, chat: Convo) {
     val updated = chat.updatedAtMillis
     if (updated <= 0L || chat.lastSender.isEmpty() || chat.lastSender == uid) return
     if ((chat.deliveredMillis[uid] ?: 0L) >= updated || (chat.lastReadMillis[uid] ?: 0L) >= updated) return
-    db().collection("chats").document(chat.id)
-        .set(mapOf("delivered" to mapOf(uid to updated)), SetOptions.merge())
+    runCatching {
+        db().collection("chats").document(chat.id)
+            .set(mapOf("delivered" to mapOf(uid to updated)), SetOptions.merge())
+    }
 }
 
 /**
@@ -103,16 +106,17 @@ object MessageWatcher {
     /** Call this while Ambra is on screen and someone is signed in. */
     fun start(context: Context) {
         val app = context.applicationContext
-        val user = FirebaseAuth.getInstance().currentUser ?: return
+        val auth = FirebaseAuth.getInstance()
+        val user = auth.currentUser ?: return
         makeChannels(app)
         FirebaseMessaging.getInstance().token.addOnSuccessListener { registerToken(it) }
 
         if (!authListening) {
             authListening = true
-            FirebaseAuth.getInstance().addAuthStateListener { auth ->
-                if (auth.currentUser == null) {
+            auth.addAuthStateListener { state ->
+                if (state.currentUser == null) {
                     stop()
-                    app.getSystemService(NotificationManager::class.java).cancelAll()
+                    runCatching { app.getSystemService(NotificationManager::class.java)?.cancelAll() }
                 }
             }
         }
@@ -145,7 +149,9 @@ object MessageWatcher {
                     if (chat.lastSender != uid) {
                         markDelivered(uid, chat)
                         if (chat.lastReadMillis[uid] ?: 0L >= updated) {
-                            context.getSystemService(NotificationManager::class.java).cancel(chat.id, 1)
+                            runCatching {
+                                context.getSystemService(NotificationManager::class.java)?.cancel(chat.id, 1)
+                            }
                         }
                         continue
                     }
@@ -159,10 +165,13 @@ object MessageWatcher {
                     val job = "${chat.id}:$updated"
                     if (!sending.add(job)) continue
                     pushScope.launch {
-                        if (callWorker("/notify", JSONObject().put("chatId", chat.id))) {
-                            prefs.edit().putLong(key, updated).apply()
+                        try {
+                            if (callWorker("/notify", JSONObject().put("chatId", chat.id))) {
+                                prefs.edit().putLong(key, updated).apply()
+                            }
+                        } finally {
+                            sending.remove(job)
                         }
-                        sending.remove(job)
                     }
                 }
                 if (baseline && !snap.metadata.isFromCache) {
@@ -182,7 +191,7 @@ object MessageWatcher {
             .setAutoCancel(true)
             .setColor(0xFFFFD60A.toInt())
             .build()
-        context.getSystemService(NotificationManager::class.java).notify("test", 2, note)
+        runCatching { context.getSystemService(NotificationManager::class.java)?.notify("test", 2, note) }
     }
 }
 
@@ -256,7 +265,7 @@ class PushService : FirebaseMessagingService() {
     private fun show(chatId: String, title: String, text: String, at: Long) {
         val open = PendingIntent.getActivity(
             this,
-            0,
+            chatId.hashCode(),
             Intent(this, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
@@ -273,6 +282,6 @@ class PushService : FirebaseMessagingService() {
             .setCategory(Notification.CATEGORY_MESSAGE)
             .setColor(0xFFFFD60A.toInt())
             .build()
-        getSystemService(NotificationManager::class.java).notify(chatId, 1, note)
+        runCatching { getSystemService(NotificationManager::class.java)?.notify(chatId, 1, note) }
     }
 }
