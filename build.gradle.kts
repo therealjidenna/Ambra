@@ -13,8 +13,21 @@ android {
         applicationId = "com.therealjidenna.ambra"
         minSdk = 26
         targetSdk = 34
-        versionCode = 2
-        versionName = "0.2"
+        versionCode = 3
+        versionName = "0.3"
+    }
+
+    // The same key signs every build, so a new APK installs over the old one.
+    signingConfigs {
+        getByName("debug") {
+            val path = System.getenv("KEYSTORE_PATH")
+            if (path != null) {
+                storeFile = file(path)
+                storePassword = System.getenv("KEYSTORE_PASSWORD")
+                keyAlias = "ambra"
+                keyPassword = System.getenv("KEYSTORE_PASSWORD")
+            }
+        }
     }
 
     compileOptions {
