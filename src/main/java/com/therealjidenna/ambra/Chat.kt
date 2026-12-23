@@ -15,6 +15,7 @@ import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
 import android.util.Base64
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -107,7 +108,6 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import android.widget.Toast
 import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.sqrt
@@ -741,7 +741,12 @@ private fun SwipeToQuoteRow(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun ChatScreen(me: Me, start: Convo, onBack: () -> Unit) {
+fun ChatScreen(
+    me: Me,
+    start: Convo,
+    onBack: () -> Unit,
+    onOpenChat: (Convo) -> Unit = {}
+) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val storageMode = remember { LocalStore.mode(context, me.uid) }
