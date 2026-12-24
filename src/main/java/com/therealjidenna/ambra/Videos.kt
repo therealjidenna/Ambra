@@ -67,6 +67,24 @@ class VideoInfo(val fileId: String, val ext: String, val size: Long, val pieces:
     }
 }
 
+/** Marks a document message whose file is stored in pieces. */
+internal const val BIG_FILE_MARK = "AMBRA-BIG-FILE:"
+
+/** The stored-file details inside a big document message, or null for any other document. */
+internal fun bigFile(packed: ByteArray?): VideoInfo? = runCatching {
+    val input = java.io.DataInputStream(java.io.ByteArrayInputStream(packed!!))
+    input.readUTF()
+    val rest = String(input.readBytes(), Charsets.UTF_8)
+    if (rest.startsWith(BIG_FILE_MARK)) VideoInfo.from(rest.removePrefix(BIG_FILE_MARK).toByteArray(Charsets.UTF_8)) else null
+}.getOrNull()
+
+/** The stored file behind a message, for videos and big documents. */
+internal fun storedFile(kind: String, bytes: ByteArray?): VideoInfo? = when (kind) {
+    "video" -> VideoInfo.from(bytes)
+    "document" -> bigFile(bytes)
+    else -> null
+}
+
 object Videos {
     const val MAX_BYTES = 50_000_000L
     private const val PIECE = 700_000
@@ -121,16 +139,17 @@ object Videos {
                                 val n = input.read(buffer)
                                 if (n < 0) break
                                 total += n
-                                if (total > MAX_BYTES) throw Exception("Videos can be up to ${MAX_BYTES / 1_000_000} MB.")
+                                if (total > MAX_BYTES) throw Exception("Files can be up to ${MAX_BYTES / 1_000_000} MB.")
                                 out.write(buffer, 0, n)
                             }
                         }
-                    } ?: throw Exception("Could not read that video.")
+                    } ?: throw Exception("Could not read that file.")
                     val type = app.contentResolver.getType(uri)
-                    android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(type.orEmpty()) ?: "mp4"
+                    android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(type.orEmpty())
+                        ?.takeIf { it.matches(Regex("[a-z0-9]{1,5}")) } ?: "bin"
                 }
                 val size = temp.length()
-                if (size == 0L) throw Exception("That video is empty.")
+                if (size == 0L) throw Exception("That file is empty.")
                 count = ((size + PIECE - 1) / PIECE).toInt()
                 val key = ByteArray(32).also { SecureRandom().nextBytes(it) }
                 started = true
@@ -144,7 +163,7 @@ object Videos {
                             var filled = 0
                             while (filled < part.size) {
                                 val n = input.read(part, filled, part.size - filled)
-                                if (n < 0) throw Exception("Could not read that video.")
+                                if (n < 0) throw Exception("Could not read that file.")
                                 filled += n
                             }
                             cipher(Cipher.ENCRYPT_MODE, key, i).doFinal(part)
@@ -158,9 +177,9 @@ object Videos {
                 val expires = if (disappearSeconds > 0L) System.currentTimeMillis() + disappearSeconds * 1000L else 0L
                 val info = VideoInfo(doc.id, ext, size, count, Base64.encodeToString(key, Base64.NO_WRAP), expires)
                 withContext(Dispatchers.IO) { temp.copyTo(file(app, info), overwrite = true) }
-                if (!post(info.toBytes())) throw Exception("Could not send the video.")
+                if (!post(info.toBytes())) throw Exception("Could not send the file.")
             } catch (e: Exception) {
-                problems[slot] = e.message ?: "Could not send the video."
+                problems[slot] = e.message ?: "Could not send the file."
                 if (started) scope.launch { removeRemote(chatId, doc.id, count) }
             } finally {
                 temp.delete()
@@ -184,15 +203,15 @@ object Videos {
                         val piece = withTimeout(120_000) {
                             ref(chatId, info.fileId).collection("pieces").document(i.toString()).get(Source.SERVER).await()
                         }
-                        val sealed = piece.getBlob("data")?.toBytes() ?: throw Exception("Video no longer available.")
+                        val sealed = piece.getBlob("data")?.toBytes() ?: throw Exception("File no longer available.")
                         withContext(Dispatchers.IO) { out.write(cipher(Cipher.DECRYPT_MODE, key, i).doFinal(sealed)) }
                         progress[info.fileId] = (i + 1f) / info.pieces
                     }
                 }
-                if (!part.renameTo(target)) throw Exception("Could not save the video.")
+                if (!part.renameTo(target)) throw Exception("Could not save the file.")
                 received(chatId, uid, info)
             } catch (e: Exception) {
-                problems[info.fileId] = if (e.message?.startsWith("Video") == true) e.message!! else "Download failed. Tap to retry."
+                problems[info.fileId] = if (e.message?.startsWith("File") == true) e.message!! else "Download failed. Tap to retry."
             } finally {
                 part.delete()
                 progress.remove(info.fileId)
@@ -287,6 +306,31 @@ fun VideoBubble(chatId: String, uid: String, mine: Boolean, info: VideoInfo?) {
             problem != null && !ready -> problem
             mine && !ready -> "Video  •  not on this phone"
             else -> "Video  •  ${info.sizeLabel}"
+        }
+        Text(note, color = Grey, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+    }
+}
+
+@Composable
+fun BigFileBubble(chatId: String, uid: String, mine: Boolean, label: String, info: VideoInfo) {
+    val context = LocalContext.current
+    val amount = Videos.progress[info.fileId]
+    val problem = Videos.problems[info.fileId]
+    val ready = amount == null && Videos.file(context, info).exists()
+
+    LaunchedEffect(info.fileId) {
+        if (!mine && problem == null) Videos.download(context, chatId, uid, info)
+    }
+
+    Column(Modifier.width(240.dp)) {
+        Text(label.substringBefore('\n'), color = Color.White, fontSize = 16.sp)
+        if (amount != null) LinearProgressIndicator(progress = { amount }, color = Yellow, trackColor = Segment, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
+        val note = when {
+            amount != null -> "Downloading ${(amount * 100).toInt()}%"
+            ready -> "Tap to open"
+            problem != null -> problem
+            mine -> "Not on this phone"
+            else -> "Tap to download"
         }
         Text(note, color = Grey, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
     }
