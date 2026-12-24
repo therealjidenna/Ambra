@@ -113,8 +113,8 @@ import kotlin.math.abs
 import kotlin.math.sqrt
 
 private const val MAX_PHOTO_BYTES = 700_000
-private const val MAX_AUDIO_BYTES = 850_000
-private const val MAX_RECORD_MILLIS = 60_000L
+private const val MAX_AUDIO_BYTES = 760_000
+private const val MAX_RECORD_MILLIS = 300_000L
 private const val MAX_DOC_BYTES = 600_000
 private val STICKERS = listOf(
     "😀", "😂", "😍", "😎", "🥳", "😭", "😡", "🤔", "🙏", "👏", "💪", "🔥",
@@ -311,6 +311,7 @@ private fun unpackDocData(bytes: ByteArray): ByteArray? = runCatching {
 }.getOrNull()
 
 private fun docLabel(bytes: ByteArray): String {
+    bigFile(bytes)?.let { return "\uD83D\uDCC4 ${unpackDocName(bytes)} (${it.sizeLabel})\nTap to open" }
     val kb = (bytes.size + 1023) / 1024
     return "\uD83D\uDCC4 ${unpackDocName(bytes)} ($kb KB)\nTap to open"
 }
@@ -1160,6 +1161,10 @@ fun ChatScreen(
                 setAudioSource(MediaRecorder.AudioSource.MIC)
                 setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
                 setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                // Small mono voice sound, so 5 minutes still fits in one message.
+                setAudioChannels(1)
+                setAudioSamplingRate(16_000)
+                setAudioEncodingBitRate(16_000)
                 setOutputFile(outFile.absolutePath)
                 prepare()
                 start()
@@ -1285,20 +1290,35 @@ fun ChatScreen(
         sending = true; status = ""
         scope.launch {
             try {
-                val picked = withContext(Dispatchers.IO) {
-                    var display = "file"
+                var display = "file"
+                var size = -1L
+                withContext(Dispatchers.IO) {
                     runCatching {
-                        context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                            if (c.moveToFirst()) display = c.getString(0) ?: "file"
+                        context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME, android.provider.OpenableColumns.SIZE), null, null, null)?.use { c ->
+                            if (c.moveToFirst()) {
+                                display = c.getString(0) ?: "file"
+                                if (!c.isNull(1)) size = c.getLong(1)
+                            }
                         }
                     }
-                    display to context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
                 }
-                val raw = picked.second
-                when {
-                    raw == null -> status = "Could not read that file."
-                    raw.size > MAX_DOC_BYTES -> status = "File too large. Files up to ${MAX_DOC_BYTES / 1000} KB can be sent."
-                    else -> dispatchPayload("document", packDoc(picked.first, raw), "Document")
+                if (size in 0L..MAX_DOC_BYTES.toLong()) {
+                    // Small files travel inside the message itself.
+                    val raw = withContext(Dispatchers.IO) { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }
+                    when {
+                        raw == null -> status = "Could not read that file."
+                        raw.size > MAX_DOC_BYTES -> status = "Could not send that file."
+                        else -> dispatchPayload("document", packDoc(display, raw), "Document")
+                    }
+                } else if ("up:${chat.id}" in Videos.progress) {
+                    status = "Wait for the current upload to finish."
+                } else {
+                    // Big files go up in encrypted pieces, the same way videos do.
+                    val members = if (chat.members.isNotEmpty()) chat.members else listOfNotNull(me.uid, otherUid.takeIf { it.isNotEmpty() })
+                    val name = display.take(200)
+                    Videos.send(context, uri, chat.id, me.uid, members.distinct() - me.uid, chat.disappearSeconds) { details ->
+                        dispatchPayload("document", packDoc(name, BIG_FILE_MARK.toByteArray(Charsets.UTF_8) + details), "Document")
+                    }
                 }
             } catch (e: Exception) {
                 status = "Could not send the file. ${e.localizedMessage}"
@@ -1319,13 +1339,16 @@ fun ChatScreen(
     fun openDocument(msg: Message) {
         val packed = msg.mediaBytes ?: return
         val name = unpackDocName(packed)
-        val data = unpackDocData(packed)
-        if (data == null) { status = "Could not open the file."; return }
+        val big = bigFile(packed)
+        val saved = big?.let { Videos.file(context, it) }
+        if (big != null && saved?.exists() != true) { Videos.download(context, chat.id, me.uid, big); return }
+        val data = if (big == null) unpackDocData(packed) else null
+        if (big == null && data == null) { status = "Could not open the file."; return }
         try {
             val dir = File(context.cacheDir, "docs").apply { mkdirs() }
             val safe = name.replace(Regex("[^A-Za-z0-9._-]"), "_").ifEmpty { "file" }
             val file = File(dir, safe)
-            file.writeBytes(data)
+            if (saved != null) saved.copyTo(file, overwrite = true) else file.writeBytes(data!!)
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
             val ext = safe.substringAfterLast('.', "").lowercase()
             val mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "*/*"
@@ -1700,7 +1723,7 @@ fun ChatScreen(
 
     fun deleteForMe(msg: Message) {
         if (playingMsgId == msg.id) stopPlayback()
-        if (msg.kind == "video") VideoInfo.from(msg.mediaBytes)?.let { Videos.forget(context, chat.id, me.uid, it) }
+        storedFile(msg.kind, msg.mediaBytes)?.let { Videos.forget(context, chat.id, me.uid, it) }
         selectedMsg = null
         LocalStore.remove(context, me.uid, chat.id, msg.id)
         localMessages = localMessages.filterNot { it.id == msg.id }
@@ -1775,7 +1798,7 @@ fun ChatScreen(
     fun unsendForEveryone(msg: Message) {
         if (msg.from != me.uid) return
         if (playingMsgId == msg.id) stopPlayback()
-        if (msg.kind == "video") VideoInfo.from(msg.mediaBytes)?.let { Videos.unsend(context, chat.id, it) }
+        storedFile(msg.kind, msg.mediaBytes)?.let { Videos.unsend(context, chat.id, it) }
         selectedMsg = null
         LocalStore.remove(context, me.uid, chat.id, msg.id)
         localMessages = localMessages.filterNot { it.id == msg.id }
@@ -2072,12 +2095,13 @@ fun ChatScreen(
             val own = menuMsg.from == me.uid
             val canSend = !blocked && memberOfChat
             val isMedia = menuMsg.kind == "photo" || menuMsg.kind == "audio" || menuMsg.kind == "document" || menuMsg.kind == "video"
-            val videoFile = if (menuMsg.kind == "video") VideoInfo.from(menuMsg.mediaBytes)?.let { Videos.file(context, it) }?.takeIf { it.exists() } else null
+            val bigDoc = if (menuMsg.kind == "document") bigFile(menuMsg.mediaBytes) else null
+            val videoFile = storedFile(menuMsg.kind, menuMsg.mediaBytes)?.let { Videos.file(context, it) }?.takeIf { it.exists() }
             val fileName: String
             val fileBytes: ByteArray?
             val raw = menuMsg.mediaBytes
             when {
-                !isMedia || raw == null || menuMsg.kind == "video" -> { fileName = ""; fileBytes = null }
+                !isMedia || raw == null || menuMsg.kind == "video" || bigDoc != null -> { fileName = ""; fileBytes = null }
                 menuMsg.kind == "document" -> { fileName = unpackDocName(raw); fileBytes = unpackDocData(raw) }
                 menuMsg.kind == "photo" -> { fileName = "Ambra_${menuMsg.id}.jpg"; fileBytes = raw }
                 else -> { fileName = "Ambra_${menuMsg.id}.m4a"; fileBytes = raw }
@@ -2099,12 +2123,12 @@ fun ChatScreen(
                     thread = answer(QuoteMode.THREAD),
                     quote = answer(QuoteMode.QUOTE),
                     quoteToChat = if (menuMsg.kind == "poll") null else ({ quoteTargetNote = ""; quoteTargetMsg = menuMsg }),
-                    forward = if (menuMsg.kind == "poll" || menuMsg.kind == "video") null else ({ forwardNote = ""; forwardingMsg = menuMsg }),
+                    forward = if (menuMsg.kind == "poll" || menuMsg.kind == "video" || bigDoc != null) null else ({ forwardNote = ""; forwardingMsg = menuMsg }),
                     toggleSave = { toggleStar(menuMsg) },
                     copy = if (!isMedia && menuMsg.text.isNotEmpty()) ({ clipboard.setText(AnnotatedString(menuMsg.text)) }) else null,
                     edit = if (own && canSend && menuMsg.kind == "text") ({ editingMsg = menuMsg; draft = menuMsg.text }) else null,
                     download = if (fileBytes == null && videoFile == null) null else ({
-                        val name = videoFile?.let { "Ambra_${menuMsg.id}.${it.extension}" } ?: fileName
+                        val name = if (bigDoc != null) unpackDocName(menuMsg.mediaBytes!!) else videoFile?.let { "Ambra_${menuMsg.id}.${it.extension}" } ?: fileName
                         scope.launch {
                             val note = withContext(Dispatchers.IO) {
                                 val data = fileBytes ?: videoFile!!.readBytes()
@@ -2114,7 +2138,7 @@ fun ChatScreen(
                         }
                     }),
                     share = if (fileBytes == null && videoFile == null) null else ({
-                        val name = videoFile?.let { "Ambra_${menuMsg.id}.${it.extension}" } ?: fileName
+                        val name = if (bigDoc != null) unpackDocName(menuMsg.mediaBytes!!) else videoFile?.let { "Ambra_${menuMsg.id}.${it.extension}" } ?: fileName
                         if (!shareFile(context, name, fileBytes ?: videoFile!!.readBytes())) status = "Could not share the file."
                     }),
                     info = if (own) ({ infoMsg = menuMsg }) else null,
@@ -2344,6 +2368,8 @@ fun ChatScreen(
                                         VoiceRow(playingMsgId == msg.id, voiceSpeed, { playAudio(msg) }) { voiceSpeed = if (voiceSpeed == 1f) 1.5f else if (voiceSpeed == 1.5f) 2f else 1f; player?.let { p -> runCatching { if (p.isPlaying) p.playbackParams = p.playbackParams.setSpeed(voiceSpeed) } } }
                                     } else if (msg.kind == "video") {
                                         VideoBubble(chat.id, me.uid, mine, remember(msg.id) { VideoInfo.from(msg.mediaBytes) })
+                                    } else if (msg.kind == "document" && bigFile(msg.mediaBytes) != null) {
+                                        BigFileBubble(chat.id, me.uid, mine, msg.text, remember(msg.id) { bigFile(msg.mediaBytes)!! })
                                     } else if (msg.kind == "poll") {
                                         val pollLines = msg.text.split("\n")
                                         val myVote = msg.reactions[me.uid]
@@ -2411,7 +2437,7 @@ fun ChatScreen(
         playingVideo?.let { file -> VideoPlayer(file) { playingVideo = null } }
         Videos.progress["up:${chat.id}"]?.let { amount ->
             Column(Modifier.fillMaxWidth().background(Card).padding(horizontal = 16.dp, vertical = 8.dp)) {
-                Text("Sending video ${(amount * 100).toInt()}%  •  keep Ambra open", color = Yellow, fontSize = 13.sp)
+                Text("Sending file ${(amount * 100).toInt()}%  •  keep Ambra open", color = Yellow, fontSize = 13.sp)
                 Spacer(Modifier.height(4.dp))
                 androidx.compose.material3.LinearProgressIndicator(progress = { amount }, color = Yellow, trackColor = Segment, modifier = Modifier.fillMaxWidth())
             }
