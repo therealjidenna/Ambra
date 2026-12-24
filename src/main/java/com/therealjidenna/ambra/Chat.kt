@@ -72,6 +72,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.activity.compose.BackHandler
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -820,6 +822,10 @@ fun ChatScreen(
     var peerShow by remember { mutableStateOf(false) }
     var peerOnline by remember { mutableStateOf(false) }
     var peerSeen by remember { mutableStateOf(0L) }
+    var peerAvatar by remember(otherUid) { mutableStateOf(LocalStore.loadAvatars(context, me.uid)[otherUid].orEmpty()) }
+    var profileOpen by remember { mutableStateOf(false) }
+    var profileTab by remember { mutableStateOf("Media") }
+    val focus = LocalFocusManager.current
     var nowTick by remember { mutableStateOf(System.currentTimeMillis()) }
     var cameraFile by rememberSaveable { mutableStateOf<String?>(null) }
     var scheduledItems by remember { mutableStateOf(ScheduleStore.load(context, me.uid, start.id)) }
@@ -935,6 +941,11 @@ fun ChatScreen(
                 peerShow = snap?.getBoolean("showPresence") != false
                 peerOnline = snap?.getBoolean("online") == true
                 peerSeen = snap?.getTimestamp("lastSeen")?.toDate()?.time ?: 0L
+                if (snap != null && snap.exists()) {
+                    val av = snap.getString("avatarB64").orEmpty()
+                    peerAvatar = av
+                    scope.launch(Dispatchers.IO) { storeAvatar(context, me.uid, otherUid, av) }
+                }
             }
         } else null
         onDispose { sub?.remove() }
@@ -1881,6 +1892,54 @@ fun ChatScreen(
         }
     }
 
+    @Composable
+    fun SharedContent(tab: String) {
+        when (tab) {
+            "Media" -> {
+                val photos = messages.filter { it.photo != null }
+                val videos = messages.filter { it.kind == "video" }
+                if (photos.isEmpty() && videos.isEmpty()) Text("No photos or videos in this chat yet.", color = Grey, fontSize = 14.sp)
+                photos.chunked(4).forEach { rowItems ->
+                    Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        rowItems.forEach { m ->
+                            m.photo?.let { bmp ->
+                                Image(bitmap = bmp.asImageBitmap(), contentDescription = "Photo", contentScale = ContentScale.Crop, modifier = Modifier.size(72.dp).clip(RoundedCornerShape(10.dp)).tap { viewingPhoto = m.mediaBytes })
+                            }
+                        }
+                    }
+                }
+                videos.forEach { m ->
+                    VideoInfo.from(m.mediaBytes)?.let { info ->
+                        val percent = Videos.progress[info.fileId]
+                        val label = if (percent != null) "Downloading ${(percent * 100).toInt()}%" else "\u25B6 Video  •  ${info.sizeLabel}"
+                        Text(label, color = Color.White, fontSize = 15.sp, modifier = Modifier.fillMaxWidth().tap {
+                            val saved = Videos.file(context, info)
+                            if (saved.exists()) playingVideo = saved else Videos.download(context, chat.id, me.uid, info)
+                        }.padding(vertical = 8.dp))
+                    }
+                }
+            }
+            "Docs" -> {
+                val docs = messages.filter { it.kind == "document" }
+                if (docs.isEmpty()) Text("No documents in this chat yet.", color = Grey, fontSize = 14.sp)
+                docs.forEach { m ->
+                    val percent = bigFile(m.mediaBytes)?.let { Videos.progress[it.fileId] }
+                    val label = m.text.lineSequence().first() + (percent?.let { "  ${(it * 100).toInt()}%" } ?: "")
+                    Text(label, color = Color.White, fontSize = 15.sp, modifier = Modifier.fillMaxWidth().tap { openDocument(m) }.padding(vertical = 8.dp))
+                }
+            }
+            else -> {
+                val linkRegex = Regex("https?://\\S+")
+                val links = messages.filter { it.kind == "text" }.flatMap { m -> linkRegex.findAll(m.text).map { it.value }.toList() }.distinct()
+                if (links.isEmpty()) Text("No links in this chat yet.", color = Grey, fontSize = 14.sp)
+                links.forEach { url ->
+                    Text(url, color = Yellow, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth().tap { openLink(url) }.padding(vertical = 8.dp))
+                }
+            }
+        }
+    }
+
+    Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize().background(Black)) {
         Row(
             Modifier
@@ -1894,28 +1953,29 @@ fun ChatScreen(
         ) {
             HeaderCircle("\u2039", 26, onBack)
             Spacer(Modifier.width(10.dp))
-            Box(
-                Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(Segment)
-                    .border(1.dp, Yellow.copy(alpha = 0.45f), CircleShape),
-                contentAlignment = Alignment.Center
+            Row(
+                Modifier.weight(1f).tap {
+                    focus.clearFocus()
+                    if (chat.group) menuOpen = true else if (otherUid.isNotEmpty()) profileOpen = true
+                },
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(chat.title(me.uid).trim().firstOrNull()?.uppercaseChar()?.toString() ?: "?", color = Yellow, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-            }
-            Spacer(Modifier.width(10.dp))
-            Column(Modifier.weight(1f)) {
-                Text(chat.title(me.uid), color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                val sub = buildString {
-                    if (typingLabel.isNotEmpty()) append(typingLabel)
-                    else if (chat.group) append("Group  •  ${chat.members.size} members")
-                    else if (otherUsername.isNotEmpty()) append("@$otherUsername")
-                    else append("Direct chat")
-                    if (typingLabel.isEmpty() && presenceLabel.isNotEmpty()) append("  •  $presenceLabel")
-                    if (chat.disappearSeconds > 0L) append("  •  ${disappearLabel(chat.disappearSeconds)}")
+                Box(Modifier.size(36.dp).clip(CircleShape).border(1.dp, Yellow.copy(alpha = 0.45f), CircleShape)) {
+                    AvatarBadge(chat.title(me.uid), if (chat.group) "" else peerAvatar, 36)
                 }
-                Text(sub, color = Yellow, fontSize = 11.sp, maxLines = 1, modifier = Modifier.fillMaxWidth().basicMarquee(iterations = Int.MAX_VALUE))
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(chat.title(me.uid), color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    val sub = buildString {
+                        if (typingLabel.isNotEmpty()) append(typingLabel)
+                        else if (chat.group) append("Group  •  ${chat.members.size} members")
+                        else if (otherUsername.isNotEmpty()) append("@$otherUsername")
+                        else append("Direct chat")
+                        if (typingLabel.isEmpty() && presenceLabel.isNotEmpty()) append("  •  $presenceLabel")
+                        if (chat.disappearSeconds > 0L) append("  •  ${disappearLabel(chat.disappearSeconds)}")
+                    }
+                    Text(sub, color = Yellow, fontSize = 11.sp, maxLines = 1, modifier = Modifier.fillMaxWidth().basicMarquee(iterations = Int.MAX_VALUE))
+                }
             }
             HeaderCircle("\u270E", 17) { notesOpen = !notesOpen }
             if (chat.group || otherUid.isNotEmpty()) {
@@ -2042,36 +2102,7 @@ fun ChatScreen(
                     LinkButton("Close", Grey) { mediaPanel = "" }
                 }
                 Column(Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState())) {
-                    when (mediaPanel) {
-                        "Media" -> {
-                            val photos = messages.filter { it.photo != null }
-                            if (photos.isEmpty()) Text("No photos in this chat yet.", color = Grey, fontSize = 14.sp)
-                            photos.chunked(4).forEach { rowItems ->
-                                Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    rowItems.forEach { m ->
-                                        m.photo?.let { bmp ->
-                                            Image(bitmap = bmp.asImageBitmap(), contentDescription = "Photo", contentScale = ContentScale.Crop, modifier = Modifier.size(72.dp).clip(RoundedCornerShape(10.dp)).tap { viewingPhoto = m.mediaBytes })
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        "Docs" -> {
-                            val docs = messages.filter { it.kind == "document" }
-                            if (docs.isEmpty()) Text("No documents or videos in this chat yet.", color = Grey, fontSize = 14.sp)
-                            docs.forEach { m ->
-                                Text(m.text.lineSequence().first(), color = Color.White, fontSize = 15.sp, modifier = Modifier.fillMaxWidth().tap { openDocument(m) }.padding(vertical = 8.dp))
-                            }
-                        }
-                        else -> {
-                            val linkRegex = Regex("https?://\\S+")
-                            val links = messages.filter { it.kind == "text" }.flatMap { m -> linkRegex.findAll(m.text).map { it.value }.toList() }.distinct()
-                            if (links.isEmpty()) Text("No links in this chat yet.", color = Grey, fontSize = 14.sp)
-                            links.forEach { url ->
-                                Text(url, color = Yellow, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth().tap { openLink(url) }.padding(vertical = 8.dp))
-                            }
-                        }
-                    }
+                    SharedContent(mediaPanel)
                 }
             }
         }
@@ -2681,5 +2712,29 @@ fun ChatScreen(
                 }
             }
         }
+    }
+
+    if (profileOpen && otherUid.isNotEmpty()) {
+        BackHandler { profileOpen = false }
+        // Drawn over the chat, so the draft and scroll position are kept.
+        Box(Modifier.fillMaxSize().background(Black).pointerInput(Unit) {}) {
+            ContactProfileScreen(
+                chat = chat,
+                myUid = me.uid,
+                onBack = { profileOpen = false },
+                peerUid = otherUid,
+                shared = {
+                    Spacer(Modifier.height(18.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+                        listOf("Media", "Docs", "Links").forEach { tab ->
+                            LinkButton(tab, if (profileTab == tab) Yellow else Grey) { profileTab = tab }
+                        }
+                    }
+                    Column(Modifier.fillMaxWidth().padding(top = 8.dp)) { SharedContent(profileTab) }
+                },
+                onMessage = { profileOpen = false }
+            )
+        }
+    }
     }
 }
