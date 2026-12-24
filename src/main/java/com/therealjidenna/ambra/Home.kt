@@ -236,7 +236,7 @@ private fun encodeFullPhoto(rawBytes: ByteArray): String? {
 }
 
 @Composable
-private fun AvatarBadge(label: String, avatarB64: String, sizeDp: Int = 42, zoomable: Boolean = false, uid: String = "") {
+internal fun AvatarBadge(label: String, avatarB64: String, sizeDp: Int = 42, zoomable: Boolean = false, uid: String = "") {
     val bmp = remember(avatarB64) { decodeAvatarBitmap(avatarB64) }
     val initial = label.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "?"
     var viewing by remember { mutableStateOf(false) }
@@ -322,6 +322,15 @@ private fun decryptPreviewText(uid: String, chat: Convo): String {
 
 private const val PIN_LETTERS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
 private val pinRule = Regex("[A-Z0-9]{8}")
+
+/** Keeps the one saved copy of each person's photo up to date. An empty value means the photo was removed. */
+@Synchronized
+internal fun storeAvatar(context: android.content.Context, myUid: String, uid: String, avatarB64: String) {
+    val all = LocalStore.loadAvatars(context, myUid).toMutableMap()
+    if (all[uid].orEmpty() == avatarB64) return
+    if (avatarB64.isEmpty()) all.remove(uid) else all[uid] = avatarB64
+    LocalStore.saveAvatars(context, myUid, all)
+}
 
 fun formatPin(pin: String): String = pin.chunked(4).joinToString("-")
 
@@ -736,7 +745,7 @@ private fun ChatListScreen(
         val cachedChats = withContext(Dispatchers.IO) { LocalStore.loadChats(context, me.uid) }
         if (cachedChats.isNotEmpty() && chats.isEmpty()) chats = cachedChats
         val cachedAvatars = withContext(Dispatchers.IO) { LocalStore.loadAvatars(context, me.uid) }
-        if (cachedAvatars.isNotEmpty() && avatars.isEmpty()) avatars = cachedAvatars
+        if (cachedAvatars.isNotEmpty()) avatars = cachedAvatars + avatars
     }
 
     val pinned = remember(prefsTick, me.uid) { ChatPrefs.pinned(context, me.uid) }
@@ -819,28 +828,25 @@ private fun ChatListScreen(
         onDispose { listener.remove() }
     }
 
-    LaunchedEffect(chats, me.uid, me.avatarB64) {
-        val otherUids = chats.filterNot { it.group }.map { it.other(me.uid) }.filter { it.isNotEmpty() }.distinct()
-        val merged = LinkedHashMap(avatars)
-        if (me.avatarB64.isNotEmpty()) merged[me.uid] = me.avatarB64
-        avatars = merged
-
-        val fetched = coroutineScope {
-            otherUids.map { uid ->
-                async {
-                    val av = runCatching {
-                        db().collection("users").document(uid).get().await().getString("avatarB64").orEmpty()
-                    }.getOrDefault("")
-                    uid to av
+    // Live photos: a change or removal shows up without reopening the app.
+    val peerUids = remember(chats, me.uid) {
+        chats.filterNot { it.group }.map { it.other(me.uid) }.filter { it.isNotEmpty() }.distinct().sorted()
+    }
+    DisposableEffect(peerUids) {
+        val subs = peerUids.map { uid ->
+            db().collection("users").document(uid).addSnapshotListener { snap, _ ->
+                if (snap != null && snap.exists()) {
+                    val av = snap.getString("avatarB64").orEmpty()
+                    avatars = if (av.isEmpty()) avatars - uid else avatars + (uid to av)
+                    scope.launch(Dispatchers.IO) { storeAvatar(context, me.uid, uid, av) }
                 }
-            }.awaitAll()
+            }
         }
-        val updatedAvatars = LinkedHashMap(merged)
-        for ((uid, av) in fetched) {
-            if (av.isNotEmpty()) updatedAvatars[uid] = av
-        }
-        avatars = updatedAvatars
-        scope.launch(Dispatchers.IO) { LocalStore.saveAvatars(context, me.uid, updatedAvatars) }
+        onDispose { subs.forEach { it.remove() } }
+    }
+
+    LaunchedEffect(chats, me.uid, me.avatarB64) {
+        avatars = if (me.avatarB64.isEmpty()) avatars - me.uid else avatars + (me.uid to me.avatarB64)
 
         previews = withContext(Dispatchers.Default) {
             chats.associate { chat ->
@@ -1454,34 +1460,61 @@ private fun DockItem(icon: DockIcon, label: String, selected: Boolean, onClick: 
 }
 
 @Composable
-private fun ContactProfileScreen(chat: Convo, myUid: String, onBack: () -> Unit, onMessage: () -> Unit) {
-    val peerUid = chat.other(myUid)
-    var name by remember { mutableStateOf(chat.title(myUid)) }
-    var username by remember { mutableStateOf(chat.usernames[peerUid].orEmpty()) }
-    var bio by remember { mutableStateOf("") }
-    var statusNote by remember { mutableStateOf("") }
-    var avatar by remember { mutableStateOf("") }
-    var loaded by remember { mutableStateOf(false) }
-    LaunchedEffect(peerUid) {
-        runCatching {
-            val doc = db().collection("users").document(peerUid).get().await()
-            name = doc.getString("name").orEmpty().ifBlank { name }
-            username = doc.getString("username").orEmpty().ifBlank { username }
-            bio = doc.getString("bio").orEmpty()
-            statusNote = doc.getString("statusNote").orEmpty()
-            avatar = doc.getString("avatarB64").orEmpty()
+internal fun ContactProfileScreen(
+    chat: Convo,
+    myUid: String,
+    onBack: () -> Unit,
+    peerUid: String = chat.other(myUid),
+    shared: @Composable () -> Unit = {},
+    onMessage: () -> Unit
+) {
+    val context = LocalContext.current
+    var name by remember(peerUid) { mutableStateOf(chat.names[peerUid] ?: chat.title(myUid)) }
+    var username by remember(peerUid) { mutableStateOf(chat.usernames[peerUid].orEmpty()) }
+    var bio by remember(peerUid) { mutableStateOf("") }
+    var statusNote by remember(peerUid) { mutableStateOf("") }
+    var avatar by remember(peerUid) { mutableStateOf(LocalStore.loadAvatars(context, myUid)[peerUid].orEmpty()) }
+    var theyShow by remember(peerUid) { mutableStateOf(false) }
+    var online by remember(peerUid) { mutableStateOf(false) }
+    var lastSeen by remember(peerUid) { mutableStateOf(0L) }
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    var loaded by remember(peerUid) { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    DisposableEffect(peerUid) {
+        val sub = db().collection("users").document(peerUid).addSnapshotListener { doc, _ ->
+            if (doc != null && doc.exists()) {
+                name = doc.getString("name").orEmpty().ifBlank { name }
+                username = doc.getString("username").orEmpty().ifBlank { username }
+                bio = doc.getString("bio").orEmpty()
+                statusNote = doc.getString("statusNote").orEmpty()
+                avatar = doc.getString("avatarB64").orEmpty()
+                theyShow = doc.getBoolean("showPresence") != false
+                online = doc.getBoolean("online") == true
+                lastSeen = doc.getTimestamp("lastSeen")?.toDate()?.time ?: 0L
+                val latest = avatar
+                scope.launch(Dispatchers.IO) { storeAvatar(context, myUid, peerUid, latest) }
+            }
+            loaded = true
         }
-        loaded = true
+        onDispose { sub.remove() }
     }
+    LaunchedEffect(Unit) {
+        while (true) { delay(30_000); now = System.currentTimeMillis() }
+    }
+    // Empty when either person has hidden their status.
+    val presence = presenceText(AppSettings.presence(context), theyShow, online, lastSeen, now)
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Spacer(Modifier.height(12.dp)); Row(Modifier.fillMaxWidth()) { LinkButton("Back", onClick = onBack) }
         Spacer(Modifier.height(16.dp)); AvatarBadge(name, avatar, 140, zoomable = true, uid = peerUid)
         Spacer(Modifier.height(16.dp)); Text(name, color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
         if (username.isNotEmpty()) Text("@$username", color = Yellow, fontSize = 16.sp)
+        if (presence.isNotEmpty()) { Spacer(Modifier.height(4.dp)); Text(presence, color = Grey, fontSize = 13.sp) }
         if (statusNote.isNotEmpty()) { Spacer(Modifier.height(6.dp)); Text(statusNote, color = Grey, fontSize = 14.sp) }
         Spacer(Modifier.height(18.dp))
         Group { Text("About", color = Grey, fontSize = 13.sp); Spacer(Modifier.height(4.dp)); Text(if (bio.isNotEmpty()) bio else if (loaded) "No bio yet." else "Loading...", color = Color.White, fontSize = 16.sp) }
+        shared()
         Spacer(Modifier.height(18.dp)); LinkButton("Send message", onClick = onMessage)
+        Spacer(Modifier.height(24.dp))
     }
 }
 
