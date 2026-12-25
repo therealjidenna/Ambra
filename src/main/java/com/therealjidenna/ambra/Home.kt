@@ -569,6 +569,7 @@ private fun StoragePickerScreen(me: Me, onDone: (StorageMode) -> Unit) {
 fun HomeScreen(auth: FirebaseAuth, user: FirebaseUser, onSignedOut: () -> Unit) {
     val context = LocalContext.current
     LaunchedEffect(Unit) { ThemeStore.load(context) }
+    remember { KeyVault.init(context); true }
 
     var me by remember(user.uid) { mutableStateOf<Me?>(null) }
     var cacheChecked by remember(user.uid) { mutableStateOf(false) }
@@ -743,6 +744,7 @@ private fun ChatListScreen(
     var error by remember { mutableStateOf("") }
     var chats by remember(me.uid) { mutableStateOf(chatListMemory[me.uid].orEmpty()) }
     var previews by remember(me.uid) { mutableStateOf(previewMemory[me.uid].orEmpty()) }
+    var chatsLoaded by remember(me.uid) { mutableStateOf(chatListMemory.containsKey(me.uid)) }
     var avatars by remember(me.uid) { mutableStateOf(mapOf<String, String>()) }
     val scope = rememberCoroutineScope()
     var chatSearch by remember { mutableStateOf("") }
@@ -758,7 +760,7 @@ private fun ChatListScreen(
 
     LaunchedEffect(me.uid) {
         val cachedChats = withContext(Dispatchers.IO) { LocalStore.loadChats(context, me.uid) }
-        if (cachedChats.isNotEmpty() && chats.isEmpty()) chats = cachedChats
+        if (cachedChats.isNotEmpty() && chats.isEmpty()) { chats = cachedChats; chatsLoaded = true }
         val cachedAvatars = withContext(Dispatchers.IO) { LocalStore.loadAvatars(context, me.uid) }
         if (cachedAvatars.isNotEmpty()) avatars = cachedAvatars + avatars
     }
@@ -831,12 +833,13 @@ private fun ChatListScreen(
     DisposableEffect(me.uid) {
         val listener = db().collection("chats").whereArrayContains("members", me.uid)
             .addSnapshotListener { snapshot, problem ->
-                if (problem != null) error = "Could not load chats. Check your database rules."
+                if (problem != null) { chatsLoaded = true; error = "Could not load chats. Check your database rules." }
                 else if (snapshot != null) {
                     val mapped = snapshot.documents
                         .sortedByDescending { it.getTimestamp("updatedAt")?.seconds ?: Long.MAX_VALUE }
                         .map { convoFrom(it) }
                     chats = mapped
+                    chatsLoaded = true
                     scope.launch(Dispatchers.IO) { LocalStore.saveChats(context, me.uid, mapped) }
                 }
             }
@@ -984,7 +987,7 @@ private fun ChatListScreen(
                     LinkButton(if (showArchived) "Back to chats" else "Archived ($archivedCount)", Grey) { showArchived = !showArchived; actionChat = null }
                 }
                 if (visibleChats.isEmpty() && messageHits.isEmpty()) {
-                    Text(if (query.isNotEmpty()) "Nothing found." else if (showArchived) "No archived chats." else if (filter != "All") "No $filter chats." else "No chats yet.", color = Grey, fontSize = 17.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 40.dp))
+                    Text(if (!chatsLoaded) "Loading chats\u2026" else if (query.isNotEmpty()) "Nothing found." else if (showArchived) "No archived chats." else if (filter != "All") "No $filter chats." else "No chats yet.", color = Grey, fontSize = 17.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 40.dp))
                 } else {
                     val orbit = if (fieldView && query.isEmpty() && filter == "All" && !showArchived) visibleChats.take(3) else emptyList()
                     LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 110.dp)) {
