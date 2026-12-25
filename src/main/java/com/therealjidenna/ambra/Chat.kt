@@ -415,6 +415,7 @@ private fun shrinkPhoto(bytes: ByteArray): ByteArray? {
 }
 
 private const val PAGE_SIZE = 60
+private const val FIRST_BATCH = 15
 private const val ALL_MESSAGES = Int.MAX_VALUE
 
 private val chatCaches = java.util.concurrent.ConcurrentHashMap<String, MutableMap<String, Pair<String, Message>>>()
@@ -768,6 +769,8 @@ fun ChatScreen(
         onDispose { if (AppState.openChat == start.id) AppState.openChat = "" }
     }
     var documents by remember { mutableStateOf(listOf<DocumentSnapshot>()) }
+    var documentsArrived by remember { mutableStateOf(false) }
+    var opening by remember { mutableStateOf(true) }
     var localMessages by remember { mutableStateOf(listOf<Message>()) }
     var messages by remember { mutableStateOf(listOf<Message>()) }
     var draft by remember { mutableStateOf("") }
@@ -1485,8 +1488,8 @@ fun ChatScreen(
         val wanted = if (pageSize == ALL_MESSAGES) ordered else ordered.limitToLast(pageSize.toLong())
         val msgSub = wanted
             .addSnapshotListener { snap, problem ->
-                if (problem != null) { if (chatReady) status = "Could not load messages. Check your database rules." }
-                else if (snap != null) documents = snap.documents
+                if (problem != null) { if (chatReady) { opening = false; status = "Could not load messages. Check your database rules." } }
+                else if (snap != null) { documents = snap.documents; documentsArrived = true }
             }
         val notesSub = if (chatReady) {
             db().collection("chats").document(chat.id).collection("notes").addSnapshotListener { snap, _ ->
@@ -1512,11 +1515,11 @@ fun ChatScreen(
         }
     }
 
-    LaunchedEffect(documents, storageMode, localLoaded) {
+    LaunchedEffect(documents, documentsArrived, storageMode, localLoaded) {
         val now = System.currentTimeMillis()
         val presentIds = documents.map { it.id }.toSet()
-        val decoded = withContext(Dispatchers.Default) {
-            documents.mapNotNull { doc ->
+        suspend fun decodeDocs(list: List<DocumentSnapshot>): List<Message> = withContext(Dispatchers.Default) {
+            list.mapNotNull { doc ->
                 val expMillis = doc.getLong("expiresAtMillis") ?: 0L
                 if (expMillis in 1..now) {
                     cache.remove(doc.id)
@@ -1597,22 +1600,30 @@ fun ChatScreen(
                 msg
             }
         }
-        if (storageMode == StorageMode.PHONE && decoded.isNotEmpty()) {
-            val known = LinkedHashMap<String, Message>()
-            for (m in localMessages) known[m.id] = m
-            for (m in decoded) known[m.id] = m
-            localMessages = known.values.toList()
+        fun show(decoded: List<Message>) {
+            if (storageMode == StorageMode.PHONE && decoded.isNotEmpty()) {
+                val known = LinkedHashMap<String, Message>()
+                for (m in localMessages) known[m.id] = m
+                for (m in decoded) known[m.id] = m
+                localMessages = known.values.toList()
+            }
+            val activeLocal = localMessages.filter { it.expiresAtMillis == 0L || it.expiresAtMillis > now }
+            val byId = LinkedHashMap<String, Message>()
+            if (storageMode == StorageMode.PHONE) {
+                for (m in activeLocal) byId[m.id] = m
+            } else {
+                for (m in activeLocal.filter { it.id !in presentIds }) byId[m.id] = m
+            }
+            for (m in decoded) byId[m.id] = m
+            messages = byId.values.toList()
+            if (decoded.isNotEmpty()) markRead(context, chat.id, me.uid)
         }
-        val activeLocal = localMessages.filter { it.expiresAtMillis == 0L || it.expiresAtMillis > now }
-        val byId = LinkedHashMap<String, Message>()
-        if (storageMode == StorageMode.PHONE) {
-            for (m in activeLocal) byId[m.id] = m
-        } else {
-            for (m in activeLocal.filter { it.id !in presentIds }) byId[m.id] = m
-        }
-        for (m in decoded) byId[m.id] = m
-        messages = byId.values.toList()
-        if (decoded.isNotEmpty()) markRead(context, chat.id, me.uid)
+        // On first open, show the newest messages while the older ones are still being unlocked.
+        val early = messages.isEmpty() && storageMode != StorageMode.PHONE && documents.size > FIRST_BATCH
+        if (early) show(decodeDocs(documents.takeLast(FIRST_BATCH)))
+        show(decodeDocs(documents))
+        if (early && initialHighlightId.isEmpty() && messages.isNotEmpty()) listState.scrollToItem(messages.size)
+        if (documentsArrived) opening = false
     }
 
     var firstScrollDone by remember { mutableStateOf(false) }
@@ -1624,8 +1635,8 @@ fun ChatScreen(
         val highlightIdx = if (initialHighlightId.isNotEmpty() && !highlightScrolled) messages.indexOfFirst { it.id == initialHighlightId } else -1
         if (highlightIdx >= 0) {
             highlightScrolled = true
-            listState.animateScrollToItem(highlightIdx + 1)
             firstScrollDone = true
+            listState.animateScrollToItem(highlightIdx + 1)
         } else if (!firstScrollDone) {
             listState.scrollToItem(messages.size)
             firstScrollDone = true
@@ -2347,7 +2358,9 @@ fun ChatScreen(
 
         LazyColumn(
             state = listState,
-            modifier = Modifier.weight(1f).fillMaxWidth().background(WALLPAPERS[wallpaper].second).padding(horizontal = 16.dp),
+            modifier = Modifier.weight(1f).fillMaxWidth().background(WALLPAPERS[wallpaper].second).padding(horizontal = 16.dp)
+                // Stays hidden for the moment it takes to reach the bottom, so there is no jump.
+                .graphicsLayer { alpha = if (firstScrollDone || messages.isEmpty()) 1f else 0f },
             contentPadding = PaddingValues(vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -2364,6 +2377,11 @@ fun ChatScreen(
                             .border(1.dp, Hairline, RoundedCornerShape(14.dp))
                             .padding(horizontal = 12.dp, vertical = 6.dp)
                     )
+                }
+                if (opening && messages.isEmpty()) {
+                    Box(Modifier.fillMaxWidth().padding(top = 24.dp), contentAlignment = Alignment.Center) {
+                        Text("Opening messages\u2026", color = Grey, fontSize = 13.sp)
+                    }
                 }
                 if (pageSize != ALL_MESSAGES && documents.size >= pageSize) {
                     Box(Modifier.fillMaxWidth().padding(top = 4.dp), contentAlignment = Alignment.Center) {
