@@ -315,6 +315,7 @@ private fun decryptPreviewText(uid: String, chat: Convo): String {
         "location" -> "${prefix}Check-in location"
         "document" -> "${prefix}Document"
         "poll" -> "${prefix}Poll"
+        "capsule" -> "${prefix}\u231B Time capsule"
         "bluetooth_beam" -> "${prefix}Bluetooth beam"
         else -> prefix + String(plain, Charsets.UTF_8).replace('\n', ' ')
     }
@@ -705,7 +706,7 @@ fun HomeScreen(auth: FirebaseAuth, user: FirebaseUser, onSignedOut: () -> Unit) 
             BackHandler { showMyProfile = false }
             MyProfileScreen(current, adminUser, { showMyProfile = false }, { showSettings = true }, { showAccount = true }, { showAdmin = true }) { updated -> me = updated; LocalStore.saveMe(context, updated) }
         }
-        else -> ChatListScreen(current, { showSettings = true }, { showMyProfile = true }, { showBluetooth = true }, { showUpdates = true }, { newGroup = true }, { showNewChat = true }, { showBroadcast = true }, { showStarred = true }, { profileChat = it }) { openReq = OpenChatRequest(it) }
+        else -> ChatListScreen(current, { showSettings = true }, { showMyProfile = true }, { showBluetooth = true }, { showUpdates = true }, { newGroup = true }, { showNewChat = true }, { showBroadcast = true }, { showStarred = true }, { profileChat = it }, onOpenAt = { chat, messageId -> openReq = OpenChatRequest(chat, highlightId = messageId) }) { openReq = OpenChatRequest(it) }
     }
 }
 
@@ -722,6 +723,7 @@ private fun ChatListScreen(
     onBroadcast: () -> Unit,
     onStarred: () -> Unit,
     onProfile: (Convo) -> Unit,
+    onOpenAt: (Convo, String) -> Unit,
     onOpen: (Convo) -> Unit
 ) {
     val context = LocalContext.current
@@ -947,6 +949,7 @@ private fun ChatListScreen(
                 }
                 Spacer(Modifier.height(14.dp))
                 ErrorText(error)
+                if (query.isEmpty() && !showArchived) WaitingCard(me.uid, chats, onOpenAt) { target, note -> sendTextTo(context, me, target, note) }
                 if (query.isEmpty() && filter == "All" && !showArchived && chats.isNotEmpty()) {
                     Spacer(Modifier.height(14.dp))
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
