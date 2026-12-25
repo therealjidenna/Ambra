@@ -39,6 +39,10 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
+        <receiver
+            android:name=".CapsuleAlarm"
+            android:exported="false" />
+
         <service
             android:name=".PushService"
             android:exported="false">
