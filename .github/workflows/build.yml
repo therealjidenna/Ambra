@@ -27,10 +27,10 @@ jobs:
           fi
           echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/ambra.keystore"
           echo "KEYSTORE_PATH=$RUNNER_TEMP/ambra.keystore" >> "$GITHUB_ENV"
-      - run: gradle assembleDebug -Pandroid.useAndroidX=true --stacktrace
+      - run: gradle assembleRelease -Pandroid.useAndroidX=true --stacktrace
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
       - uses: actions/upload-artifact@v4
         with:
           name: Ambra-apk
-          path: build/outputs/apk/debug/*.apk
+          path: build/outputs/apk/release/*.apk
