@@ -414,6 +414,9 @@ private fun shrinkPhoto(bytes: ByteArray): ByteArray? {
     return out.toByteArray()
 }
 
+private const val PAGE_SIZE = 60
+private const val ALL_MESSAGES = Int.MAX_VALUE
+
 private val chatCaches = java.util.concurrent.ConcurrentHashMap<String, MutableMap<String, Pair<String, Message>>>()
 private val keyCache = java.util.concurrent.ConcurrentHashMap<String, String>()
 private val keyFetchedAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
@@ -839,6 +842,19 @@ fun ChatScreen(
     var contactPickerOpen by remember { mutableStateOf(false) }
     var contactTargets by remember { mutableStateOf(listOf<Convo>()) }
     var mediaPanel by remember { mutableStateOf("") }
+
+    // Cloud chats load the newest messages first. Phone storage keeps loading everything,
+    // because each message must be downloaded to be saved.
+    var pageSize by remember(start.id) {
+        mutableStateOf(if (storageMode == StorageMode.PHONE || initialHighlightId.isNotEmpty()) ALL_MESSAGES else PAGE_SIZE)
+    }
+    var scrollAnchorId by remember { mutableStateOf<String?>(null) }
+    var pendingJumpId by remember { mutableStateOf<String?>(null) }
+    // Search and the media lists need the whole chat.
+    LaunchedEffect(searching, mediaPanel, profileOpen) {
+        if (searching || mediaPanel.isNotEmpty() || profileOpen) pageSize = ALL_MESSAGES
+    }
+
     var wallpaper by remember { mutableStateOf(ChatPrefs.wallpaper(context, me.uid, start.id).coerceIn(0, WALLPAPERS.size - 1)) }
     var muted by remember { mutableStateOf(ChatPrefs.isMuted(context, me.uid, start.id)) }
     var editingAbout by remember { mutableStateOf(false) }
@@ -904,6 +920,9 @@ fun ChatScreen(
             if (idx >= 0) {
                 highlightedMsgId = messageId
                 scope.launch { listState.animateScrollToItem(idx + 1) }
+            } else if (pageSize != ALL_MESSAGES) {
+                pendingJumpId = messageId
+                pageSize = ALL_MESSAGES
             }
             return
         }
@@ -1461,8 +1480,10 @@ fun ChatScreen(
         onDispose { chatSub.remove() }
     }
 
-    DisposableEffect(chat.id, me.uid, chatReady) {
-        val msgSub = db().collection("chats").document(chat.id).collection("messages").orderBy("at")
+    DisposableEffect(chat.id, me.uid, chatReady, pageSize) {
+        val ordered = db().collection("chats").document(chat.id).collection("messages").orderBy("at")
+        val wanted = if (pageSize == ALL_MESSAGES) ordered else ordered.limitToLast(pageSize.toLong())
+        val msgSub = wanted
             .addSnapshotListener { snap, problem ->
                 if (problem != null) { if (chatReady) status = "Could not load messages. Check your database rules." }
                 else if (snap != null) documents = snap.documents
@@ -1595,10 +1616,14 @@ fun ChatScreen(
     }
 
     var firstScrollDone by remember { mutableStateOf(false) }
-    LaunchedEffect(messages.size, initialHighlightId) {
+    val animatedIds = remember { HashSet<String>() }
+    var highlightScrolled by remember { mutableStateOf(false) }
+    // Scroll down only when the newest message changes, not when older ones are added.
+    LaunchedEffect(messages.lastOrNull()?.id, initialHighlightId) {
         if (messages.isEmpty()) return@LaunchedEffect
-        val highlightIdx = if (initialHighlightId.isNotEmpty()) messages.indexOfFirst { it.id == initialHighlightId } else -1
+        val highlightIdx = if (initialHighlightId.isNotEmpty() && !highlightScrolled) messages.indexOfFirst { it.id == initialHighlightId } else -1
         if (highlightIdx >= 0) {
+            highlightScrolled = true
             listState.animateScrollToItem(highlightIdx + 1)
             firstScrollDone = true
         } else if (!firstScrollDone) {
@@ -1606,6 +1631,26 @@ fun ChatScreen(
             firstScrollDone = true
         } else {
             listState.animateScrollToItem(messages.size)
+        }
+    }
+
+    // After older messages arrive, stay where you were or go to the one you asked for.
+    LaunchedEffect(messages.size) {
+        val jump = pendingJumpId
+        val anchor = scrollAnchorId
+        if (jump != null) {
+            val idx = messages.indexOfFirst { it.id == jump }
+            if (idx >= 0) {
+                pendingJumpId = null
+                highlightedMsgId = jump
+                listState.animateScrollToItem(idx + 1)
+            }
+        } else if (anchor != null) {
+            val idx = messages.indexOfFirst { it.id == anchor }
+            if (idx > 0) {
+                scrollAnchorId = null
+                listState.scrollToItem(idx)
+            }
         }
     }
 
@@ -2320,13 +2365,23 @@ fun ChatScreen(
                             .padding(horizontal = 12.dp, vertical = 6.dp)
                     )
                 }
+                if (pageSize != ALL_MESSAGES && documents.size >= pageSize) {
+                    Box(Modifier.fillMaxWidth().padding(top = 4.dp), contentAlignment = Alignment.Center) {
+                        LinkButton("Load earlier messages", Yellow) {
+                            scrollAnchorId = messages.firstOrNull()?.id
+                            pageSize += PAGE_SIZE
+                        }
+                    }
+                }
             }
             items(shownMessages, key = { it.id }) { msg ->
                 val mine = msg.from == me.uid
                 val senderName = if (chat.group && !mine) chat.names[msg.from] ?: chat.usernames[msg.from] ?: "Member" else ""
                 val isHighlighted = highlightedMsgId == msg.id || selectedMsg?.id == msg.id
-                var entered by remember(msg.id) { mutableStateOf(!firstScrollDone) }
-                LaunchedEffect(msg.id) { entered = true }
+                var entered by remember(msg.id) {
+                    mutableStateOf(!(firstScrollDone && msg.id == messages.lastOrNull()?.id && msg.id !in animatedIds))
+                }
+                LaunchedEffect(msg.id) { animatedIds.add(msg.id); entered = true }
 
                 AnimatedVisibility(
                     visible = entered,
@@ -2404,6 +2459,9 @@ fun ChatScreen(
                                                         if (targetIndex >= 0) {
                                                             highlightedMsgId = quotedRef.messageId
                                                             scope.launch { listState.animateScrollToItem(targetIndex + 1) }
+                                                        } else if (pageSize != ALL_MESSAGES) {
+                                                            pendingJumpId = quotedRef.messageId
+                                                            pageSize = ALL_MESSAGES
                                                         }
                                                     }
                                                 }
