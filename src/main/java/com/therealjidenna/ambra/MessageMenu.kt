@@ -66,6 +66,7 @@ class MenuActions(
     val download: (() -> Unit)? = null,
     val share: (() -> Unit)? = null,
     val info: (() -> Unit)? = null,
+    val needsReply: (() -> Unit)? = null,
     val deleteForMe: () -> Unit,
     val unsend: (() -> Unit)? = null
 )
@@ -138,6 +139,7 @@ fun MessageMenu(
                 actions.thread?.let { Row4(Glyph.THREAD, "Thread", "Continue it as a discussion", it) },
                 actions.forward?.let { Row4(Glyph.FORWARD, "Forward", "Send it to another chat", it) },
                 actions.quoteToChat?.let { Row4(Glyph.QUOTE, "Quote into another chat", "Stage this quote in another chat", it) },
+                actions.needsReply?.let { Row4(Glyph.INFO, "Needs reply", "Put it on their waiting list", it) },
                 actions.toggleSave?.let { Row4(Glyph.SAVE, if (saved) "Remove from saved" else "Save message", if (saved) "Take off your bookmarks" else "Bookmark for later", it) }
             )
             if (primary.isNotEmpty()) Panel {
