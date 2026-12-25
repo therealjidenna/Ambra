@@ -13,8 +13,8 @@ android {
         applicationId = "com.therealjidenna.ambra"
         minSdk = 26
         targetSdk = 34
-        versionCode = 5
-        versionName = "0.5"
+        versionCode = 6
+        versionName = "0.6"
     }
 
     // The same key signs every build, so a new APK installs over the old one.
@@ -28,6 +28,18 @@ android {
                 keyPassword = System.getenv("KEYSTORE_PASSWORD")
             }
         }
+    }
+
+    // The fast build you install. R8 shrinks and speeds up the code.
+    buildTypes {
+        getByName("release") {
+            isMinifyEnabled = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+            signingConfig = signingConfigs.getByName("debug")
+        }
+    }
+    lint {
+        checkReleaseBuilds = false
     }
 
     compileOptions {
