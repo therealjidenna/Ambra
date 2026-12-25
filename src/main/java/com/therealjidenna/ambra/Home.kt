@@ -303,6 +303,19 @@ private fun formatPreviewTime(millis: Long): String {
     }
 }
 
+// Kept while the app is running, so coming back from a chat doesn't redo the work.
+private val chatListMemory = java.util.concurrent.ConcurrentHashMap<String, List<Convo>>()
+private val previewMemory = java.util.concurrent.ConcurrentHashMap<String, Map<String, String>>()
+private val previewTexts = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+private fun cachedPreviewText(uid: String, chat: Convo): String {
+    val key = "$uid|${chat.id}|${chat.lastIv}|${chat.lastKind}|${chat.lastSender}"
+    previewTexts[key]?.let { return it }
+    val text = decryptPreviewText(uid, chat)
+    if (text.isNotEmpty()) previewTexts[key] = text
+    return text
+}
+
 private fun decryptPreviewText(uid: String, chat: Convo): String {
     if (chat.lastKind == "deleted") return "Message deleted"
     if (chat.lastBody.isEmpty() || chat.lastIv.isEmpty()) return ""
@@ -728,8 +741,8 @@ private fun ChatListScreen(
 ) {
     val context = LocalContext.current
     var error by remember { mutableStateOf("") }
-    var chats by remember(me.uid) { mutableStateOf(listOf<Convo>()) }
-    var previews by remember { mutableStateOf(mapOf<String, String>()) }
+    var chats by remember(me.uid) { mutableStateOf(chatListMemory[me.uid].orEmpty()) }
+    var previews by remember(me.uid) { mutableStateOf(previewMemory[me.uid].orEmpty()) }
     var avatars by remember(me.uid) { mutableStateOf(mapOf<String, String>()) }
     val scope = rememberCoroutineScope()
     var chatSearch by remember { mutableStateOf("") }
@@ -852,11 +865,13 @@ private fun ChatListScreen(
 
         previews = withContext(Dispatchers.Default) {
             chats.associate { chat ->
-                val text = decryptPreviewText(me.uid, chat)
+                val text = cachedPreviewText(me.uid, chat)
                 val fallback = if (chat.group) "Group  •  ${chat.members.size} members" else "No messages yet"
                 chat.id to (text.ifEmpty { fallback })
             }
         }
+        chatListMemory[me.uid] = chats
+        previewMemory[me.uid] = previews
     }
 
     var searchOpen by rememberSaveable { mutableStateOf(false) }
