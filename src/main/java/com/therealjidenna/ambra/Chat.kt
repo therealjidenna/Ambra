@@ -291,6 +291,7 @@ private fun snippetOf(msg: Message): String = when (msg.kind) {
     "photo" -> "Photo"
     "audio" -> "Voice note"
     "video" -> "Video"
+    "capsule" -> "Time capsule"
     "location" -> "Location"
     "document" -> "Document"
     "poll" -> "Poll: " + msg.text.lineSequence().first()
@@ -799,6 +800,8 @@ fun ChatScreen(
     var lastTypingPing by remember { mutableStateOf(0L) }
 
     var schedulePickerOpen by remember { mutableStateOf(false) }
+    var capsulePickerOpen by remember { mutableStateOf(false) }
+    val waitingItems = rememberWaiting(me.uid)
     var attachOpen by remember { mutableStateOf(false) }
     var viewingPhoto by remember { mutableStateOf<ByteArray?>(null) }
     var playingVideo by remember { mutableStateOf<File?>(null) }
@@ -1037,7 +1040,7 @@ fun ChatScreen(
         }
     }
 
-    suspend fun dispatchPayload(kind: String, payloadBytes: ByteArray, previewLabel: String): Boolean {
+    suspend fun dispatchPayload(kind: String, payloadBytes: ByteArray, previewLabel: String, capsuleText: String? = null, openAtMillis: Long = 0L): Boolean {
         val baseMembers = if (chat.members.isNotEmpty()) chat.members else listOfNotNull(me.uid, otherUid.takeIf { it.isNotEmpty() })
         val recipients = (baseMembers + me.uid).distinct()
         val keys = withMyKey(me.uid, publicKeysFor(recipients))
@@ -1050,7 +1053,8 @@ fun ChatScreen(
         val chatRef = db().collection("chats").document(chat.id)
         val msgRef = chatRef.collection("messages").document()
         val nowMillis = System.currentTimeMillis()
-        val expMillis = if (chat.disappearSeconds > 0L) nowMillis + chat.disappearSeconds * 1000L else 0L
+        val expMillis = if (chat.disappearSeconds > 0L && kind != "capsule") nowMillis + chat.disappearSeconds * 1000L else 0L
+        if (capsuleText != null) createCapsule(msgRef.id, me.uid, recipients, keys, capsuleText, openAtMillis)
         val chatData = mapOf(
             "isGroup" to chat.group,
             "groupName" to chat.groupName,
@@ -1089,6 +1093,7 @@ fun ChatScreen(
             quoteMap[msgRef.id] = activeQuote
         }
         quotingDraft = null
+        if (replyId.isNotEmpty()) clearWaiting(chat.id, replyId, me.uid)
 
         val batch = db().batch()
         batch.set(chatRef, chatData, SetOptions.merge())
@@ -1102,6 +1107,7 @@ fun ChatScreen(
                 "photo" -> Message(msgRef.id, me.uid, "photo", if (picture(payloadBytes, 2) == null) "Photo could not open." else "", payloadBytes, picture(payloadBytes, 2), expiresAtMillis = expMillis)
                 "audio" -> Message(msgRef.id, me.uid, "audio", "Voice note", payloadBytes, null, expiresAtMillis = expMillis)
                 "video" -> Message(msgRef.id, me.uid, "video", "Video", payloadBytes, null, expiresAtMillis = expMillis)
+                "capsule" -> Message(msgRef.id, me.uid, "capsule", "", payloadBytes, null)
                 "location" -> Message(msgRef.id, me.uid, "location", String(payloadBytes, Charsets.UTF_8), null, null, expiresAtMillis = expMillis)
                 "document", "poll" -> richMessage(msgRef.id, me.uid, kind, payloadBytes, expMillis)
                 else -> Message(msgRef.id, me.uid, "text", String(payloadBytes, Charsets.UTF_8), null, null, expiresAtMillis = expMillis)
@@ -1118,6 +1124,23 @@ fun ChatScreen(
         scheduledItems = next
         ScheduleStore.saveAll(context, me.uid, chat.id, next)
         draft = ""; schedulePickerOpen = false; lastTypingPing = 0L; setTyping(chat.id, me.uid, false)
+    }
+
+    fun sendCapsule(openAtMillis: Long) {
+        val clean = draft.trim()
+        capsulePickerOpen = false
+        if (clean.isEmpty() || sending || blocked || !memberOfChat) return
+        sending = true; status = ""; schedulePickerOpen = false
+        scope.launch {
+            try {
+                if (dispatchPayload("capsule", openAtMillis.toString().toByteArray(Charsets.UTF_8), "\u231B Time capsule", clean, openAtMillis)) {
+                    draft = ""; lastTypingPing = 0L; setTyping(chat.id, me.uid, false)
+                }
+            } catch (e: Exception) {
+                status = "Could not lock the capsule. ${e.localizedMessage}"
+            }
+            sending = false
+        }
     }
 
     fun cancelScheduled(id: String) {
@@ -1414,6 +1437,7 @@ fun ChatScreen(
                     "photo" -> { val pic = picture(stored.data, 2); Message(stored.id, stored.from, "photo", if (pic == null) "Photo could not open." else "", stored.data, pic, expiresAtMillis = stored.expiresAtMillis) }
                     "audio" -> Message(stored.id, stored.from, "audio", "Voice note", stored.data, null, expiresAtMillis = stored.expiresAtMillis)
                     "video" -> Message(stored.id, stored.from, "video", "Video", stored.data, null, expiresAtMillis = stored.expiresAtMillis)
+                    "capsule" -> Message(stored.id, stored.from, "capsule", "", stored.data, null)
                     "location" -> Message(stored.id, stored.from, "location", String(stored.data, Charsets.UTF_8), null, null, expiresAtMillis = stored.expiresAtMillis)
                     "document", "poll" -> richMessage(stored.id, stored.from, stored.kind, stored.data, stored.expiresAtMillis)
                     else -> Message(stored.id, stored.from, "text", String(stored.data, Charsets.UTF_8), null, null, expiresAtMillis = stored.expiresAtMillis)
@@ -1525,6 +1549,10 @@ fun ChatScreen(
                     "video" -> {
                         if (storageMode == StorageMode.PHONE) LocalStore.save(context, me.uid, chat.id, StoredMessage(doc.id, from, atMillis, "video", plain, expMillis, replyId))
                         Message(doc.id, from, "video", "Video", plain, null, edited, reactions, expMillis)
+                    }
+                    "capsule" -> {
+                        if (storageMode == StorageMode.PHONE) LocalStore.save(context, me.uid, chat.id, StoredMessage(doc.id, from, atMillis, "capsule", plain, expMillis, replyId))
+                        Message(doc.id, from, "capsule", "", plain, null, edited, reactions, expMillis)
                     }
                     "location" -> {
                         if (storageMode == StorageMode.PHONE) LocalStore.save(context, me.uid, chat.id, StoredMessage(doc.id, from, atMillis, "location", plain, expMillis, replyId))
@@ -1808,6 +1836,8 @@ fun ChatScreen(
 
     fun unsendForEveryone(msg: Message) {
         if (msg.from != me.uid) return
+        if (msg.kind == "capsule") deleteCapsule(msg.id)
+        if (waitingItems.any { it.chatId == chat.id && it.messageId == msg.id }) db().collection("waiting").document("${chat.id}_${msg.id}").delete()
         if (playingMsgId == msg.id) stopPlayback()
         storedFile(msg.kind, msg.mediaBytes)?.let { Videos.unsend(context, chat.id, it) }
         selectedMsg = null
@@ -2153,8 +2183,8 @@ fun ChatScreen(
                     reply = answer(QuoteMode.REPLY),
                     thread = answer(QuoteMode.THREAD),
                     quote = answer(QuoteMode.QUOTE),
-                    quoteToChat = if (menuMsg.kind == "poll") null else ({ quoteTargetNote = ""; quoteTargetMsg = menuMsg }),
-                    forward = if (menuMsg.kind == "poll" || menuMsg.kind == "video" || bigDoc != null) null else ({ forwardNote = ""; forwardingMsg = menuMsg }),
+                    quoteToChat = if (menuMsg.kind == "poll" || menuMsg.kind == "capsule") null else ({ quoteTargetNote = ""; quoteTargetMsg = menuMsg }),
+                    forward = if (menuMsg.kind == "poll" || menuMsg.kind == "capsule" || menuMsg.kind == "video" || bigDoc != null) null else ({ forwardNote = ""; forwardingMsg = menuMsg }),
                     toggleSave = { toggleStar(menuMsg) },
                     copy = if (!isMedia && menuMsg.text.isNotEmpty()) ({ clipboard.setText(AnnotatedString(menuMsg.text)) }) else null,
                     edit = if (own && canSend && menuMsg.kind == "text") ({ editingMsg = menuMsg; draft = menuMsg.text }) else null,
@@ -2173,6 +2203,13 @@ fun ChatScreen(
                         if (!shareFile(context, name, fileBytes ?: videoFile!!.readBytes())) status = "Could not share the file."
                     }),
                     info = if (own) ({ infoMsg = menuMsg }) else null,
+                    needsReply = if (own && canSend && menuMsg.kind != "poll" && menuMsg.kind != "capsule") ({
+                        scope.launch {
+                            val done = runCatching { markNeedsReply(chat.id, menuMsg.id, me.uid, chat.members, snippetOf(menuMsg)) }
+                            done.onSuccess { Toast.makeText(context, "Marked as needs reply", Toast.LENGTH_SHORT).show() }
+                                .onFailure { status = "Could not mark it. ${it.localizedMessage}" }
+                        }
+                    }) else null,
                     deleteForMe = { deleteForMe(menuMsg) },
                     unsend = if (own) ({ unsendForEveryone(menuMsg) }) else null
                 )
@@ -2397,6 +2434,9 @@ fun ChatScreen(
                                     }
                                     if (msg.kind == "audio") {
                                         VoiceRow(playingMsgId == msg.id, voiceSpeed, { playAudio(msg) }) { voiceSpeed = if (voiceSpeed == 1f) 1.5f else if (voiceSpeed == 1.5f) 2f else 1f; player?.let { p -> runCatching { if (p.isPlaying) p.playbackParams = p.playbackParams.setSpeed(voiceSpeed) } } }
+                                    } else if (msg.kind == "capsule") {
+                                        val openAt = msg.mediaBytes?.let { String(it, Charsets.UTF_8).toLongOrNull() } ?: 0L
+                                        CapsuleBubble(msg.id, openAt, mine, me.uid, chat.id)
                                     } else if (msg.kind == "video") {
                                         VideoBubble(chat.id, me.uid, mine, remember(msg.id) { VideoInfo.from(msg.mediaBytes) })
                                     } else if (msg.kind == "document" && bigFile(msg.mediaBytes) != null) {
@@ -2425,6 +2465,7 @@ fun ChatScreen(
                                         val big = msg.kind == "text" && isStickerText(msg.text)
                                         Text(msg.text, color = Color.White, fontSize = if (big) 44.sp else 16.sp, modifier = if (msg.photo != null) Modifier.padding(top = 6.dp, start = 6.dp, end = 6.dp) else Modifier)
                                     }
+                                    if (waitingItems.any { it.chatId == chat.id && it.messageId == msg.id }) Text("\u23F3 Needs reply", color = Yellow, fontSize = 11.sp)
                                     if (msg.id in starredIds) Text("★", color = Yellow, fontSize = 11.sp)
                                     if (msg.edited) Text("edited", color = Grey, fontSize = 11.sp, modifier = Modifier.padding(top = 2.dp))
                                 }
@@ -2464,6 +2505,7 @@ fun ChatScreen(
             }
         }
 
+        if (capsulePickerOpen) CapsulePicker(onPick = { sendCapsule(it) }, onDismiss = { capsulePickerOpen = false })
         viewingPhoto?.let { bytes -> PhotoViewer(bytes) { viewingPhoto = null } }
         playingVideo?.let { file -> VideoPlayer(file) { playingVideo = null } }
         Videos.progress["up:${chat.id}"]?.let { amount ->
@@ -2489,6 +2531,7 @@ fun ChatScreen(
                 LinkButton("15m", Yellow) { scheduleDraft(15 * 60_000L) }
                 LinkButton("1h", Yellow) { scheduleDraft(60 * 60_000L) }
                 LinkButton("3h", Yellow) { scheduleDraft(3 * 60 * 60_000L) }
+                LinkButton("\u231B Capsule", Yellow) { if (draft.isBlank()) status = "Type the capsule message first." else capsulePickerOpen = true }
                 LinkButton("Close", Grey) { schedulePickerOpen = false }
             }
         }
