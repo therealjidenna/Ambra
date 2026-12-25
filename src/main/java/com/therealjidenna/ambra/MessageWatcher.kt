@@ -253,6 +253,7 @@ class PushService : FirebaseMessagingService() {
             "photo" -> "Photo"
             "audio" -> "Voice note"
             "location" -> "Check-in location"
+            "capsule" -> "Time capsule"
             "document" -> "Document"
             "poll" -> "Poll"
             else -> String(plain, Charsets.UTF_8).replace('\n', ' ')
