@@ -91,6 +91,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.google.firebase.firestore.DocumentSnapshot
+import androidx.fragment.app.FragmentActivity
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
@@ -767,6 +768,14 @@ fun ChatScreen(
     DisposableEffect(start.id) {
         AppState.openChat = start.id
         onDispose { if (AppState.openChat == start.id) AppState.openChat = "" }
+    }
+    // Someone who has left a group no longer counts.
+    val shotsLocked = chat.shotLock.any { chat.members.isEmpty() || it in chat.members }
+    DisposableEffect(shotsLocked) {
+        val window = (context as? FragmentActivity)?.window
+        window?.let { AppSettings.applyScreenshotBlock(context, it, shotsLocked) }
+        // Leaving the chat goes back to this phone's own setting.
+        onDispose { window?.let { AppSettings.applyScreenshotBlock(context, it) } }
     }
     var documents by remember { mutableStateOf(listOf<DocumentSnapshot>()) }
     var documentsArrived by remember { mutableStateOf(false) }
@@ -1916,6 +1925,14 @@ fun ChatScreen(
         scope.launch { runCatching { db().collection("chats").document(chat.id).set(mapOf("disappearSeconds" to next), SetOptions.merge()).await() } }
     }
 
+    fun toggleShotLock() {
+        val change = if (me.uid in chat.shotLock) FieldValue.arrayRemove(me.uid) else FieldValue.arrayUnion(me.uid)
+        scope.launch {
+            try { db().collection("chats").document(chat.id).set(mapOf("shotLock" to change), SetOptions.merge()).await() }
+            catch (_: Exception) { status = "Could not change screenshot blocking." }
+        }
+    }
+
     fun saveGroupRename() {
         val clean = newGroupName.trim(); if (!isAdmin || clean.isEmpty()) return
         scope.launch {
@@ -2116,6 +2133,14 @@ fun ChatScreen(
                 LinkButton("Search in chat", Yellow) { searching = true; menuOpen = false }
                 LinkButton("Media, links and docs", Yellow) { mediaPanel = "Media"; menuOpen = false }
                 LinkButton("Disappearing messages: ${disappearLabel(chat.disappearSeconds)}", Yellow) { cycleDisappear() }
+                LinkButton(
+                    when {
+                        me.uid in chat.shotLock -> "Block screenshots for everyone: On"
+                        shotsLocked -> "Screenshots blocked by someone here (tap to add yours)"
+                        else -> "Block screenshots for everyone: Off"
+                    },
+                    Yellow
+                ) { toggleShotLock() }
                 LinkButton("Wallpaper: ${WALLPAPERS[wallpaper].first} (tap to change)", Yellow) {
                     wallpaper = (wallpaper + 1) % WALLPAPERS.size
                     ChatPrefs.setWallpaper(context, me.uid, chat.id, wallpaper)
