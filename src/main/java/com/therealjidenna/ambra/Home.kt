@@ -132,7 +132,9 @@ data class Convo(
     val disappearSeconds: Long = 0L,
     val deliveredMillis: Map<String, Long> = emptyMap(),
     val seenMillis: Map<String, Long> = emptyMap(),
-    val description: String = ""
+    val description: String = "",
+    // People who have blocked screenshots for this chat.
+    val shotLock: List<String> = emptyList()
 ) {
     fun other(myUid: String): String = members.firstOrNull { it != myUid }.orEmpty()
     fun title(myUid: String): String = if (group) groupName else names[other(myUid)] ?: "Chat"
@@ -289,7 +291,8 @@ fun convoFrom(doc: DocumentSnapshot) = Convo(
     disappearSeconds = doc.getLong("disappearSeconds") ?: 0L,
     deliveredMillis = longMap(doc.get("delivered")),
     seenMillis = longMap(doc.get("seen")),
-    description = doc.getString("groupDescription").orEmpty()
+    description = doc.getString("groupDescription").orEmpty(),
+    shotLock = (doc.get("shotLock") as? List<*>).orEmpty().map { it.toString() }
 )
 
 private fun formatPreviewTime(millis: Long): String {
