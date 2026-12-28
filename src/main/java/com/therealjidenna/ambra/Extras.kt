@@ -8,6 +8,8 @@ import android.os.PowerManager
 import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Base64
+import android.view.Window
+import android.view.WindowManager
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -87,6 +89,17 @@ object AppSettings {
     fun presence(context: Context): Boolean = prefs(context).getBoolean("presence", true)
     fun setPresence(context: Context, on: Boolean) {
         prefs(context).edit().putBoolean("presence", on).apply()
+    }
+
+    fun blockScreenshots(context: Context): Boolean = prefs(context).getBoolean("blockScreenshots", true)
+    fun setBlockScreenshots(context: Context, on: Boolean) {
+        prefs(context).edit().putBoolean("blockScreenshots", on).apply()
+    }
+
+    /** Blocks or allows screenshots, screen recording and the recent apps preview. */
+    fun applyScreenshotBlock(context: Context, window: Window, chatLocked: Boolean = false) {
+        if (chatLocked || blockScreenshots(context)) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
     }
 }
 
@@ -408,6 +421,7 @@ fun SettingsScreen(
     var receipts by remember { mutableStateOf(AppSettings.readReceipts(context)) }
     var lockOn by remember { mutableStateOf(AppLock.isEnabled(context)) }
     var lockTimeout by remember { mutableStateOf(AppLock.timeout(context)) }
+    var blockShots by remember { mutableStateOf(AppSettings.blockScreenshots(context)) }
     var note by remember { mutableStateOf("") }
     var helpOpen by remember { mutableStateOf(false) }
 
@@ -520,6 +534,12 @@ fun SettingsScreen(
                         onFail = { note = it }
                     )
                 }
+            }
+            Line()
+            ToggleRow("Block screenshots", "Stops screenshots and screen recording of Ambra on this phone.", blockShots) { on ->
+                blockShots = on
+                AppSettings.setBlockScreenshots(context, on)
+                (context as? FragmentActivity)?.window?.let { AppSettings.applyScreenshotBlock(context, it) }
             }
         }
         if (lockOn) {
