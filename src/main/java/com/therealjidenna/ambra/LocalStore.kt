@@ -173,7 +173,8 @@ object LocalStore {
                     disappearSeconds = o.optLong("disappearSeconds", 0L),
                     deliveredMillis = jsonToLongMap(o.optJSONObject("deliveredMillis")),
                     seenMillis = jsonToLongMap(o.optJSONObject("seenMillis")),
-                    description = o.optString("description", "")
+                    description = o.optString("description", ""),
+                    shotLock = stringListFromJson(o.optJSONArray("shotLock"))
                 )
             }.filter { it.id.isNotEmpty() }
         }.getOrDefault(emptyList())
@@ -204,6 +205,7 @@ object LocalStore {
                     put("deliveredMillis", JSONObject(c.deliveredMillis))
                     put("seenMillis", JSONObject(c.seenMillis))
                     put("description", c.description)
+                    put("shotLock", JSONArray(c.shotLock))
                 }
                 arr.put(o)
             }
