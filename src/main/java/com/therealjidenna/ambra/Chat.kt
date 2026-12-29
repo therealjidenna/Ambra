@@ -289,6 +289,8 @@ private fun tickState(chat: Convo, me: String, at: Long, receipts: Boolean): Int
 }
 
 private fun snippetOf(msg: Message): String = when (msg.kind) {
+    "once" -> "View once photo"
+    "once_audio" -> "View once voice note"
     "photo" -> "Photo"
     "audio" -> "Voice note"
     "video" -> "Video"
@@ -416,6 +418,13 @@ private fun shrinkPhoto(bytes: ByteArray): ByteArray? {
 }
 
 private const val PAGE_SIZE = 60
+
+/** Messages can only be edited for this long after sending. */
+private const val EDIT_WINDOW_MILLIS = 15 * 60_000L
+
+/** A time of 0 means it is still on its way to the server. */
+private fun canStillEdit(sentAt: Long): Boolean =
+    sentAt <= 0L || System.currentTimeMillis() - sentAt < EDIT_WINDOW_MILLIS
 private const val FIRST_BATCH = 15
 private const val ALL_MESSAGES = Int.MAX_VALUE
 
@@ -819,6 +828,10 @@ fun ChatScreen(
     val waitingItems = rememberWaiting(me.uid)
     var attachOpen by remember { mutableStateOf(false) }
     var viewingPhoto by remember { mutableStateOf<ByteArray?>(null) }
+    var viewingOnce by remember { mutableStateOf<ByteArray?>(null) }
+    var playingOnce by remember { mutableStateOf<ByteArray?>(null) }
+    // When on, the next voice note can only be played once.
+    var voiceOnce by remember { mutableStateOf(false) }
     var playingVideo by remember { mutableStateOf<File?>(null) }
     LaunchedEffect(start.id) { Videos.cleanUp(context, start.id) }
     var quotingDraft by remember { mutableStateOf<QuoteRef?>(null) }
@@ -1131,7 +1144,8 @@ fun ChatScreen(
         batch.set(msgRef, msgPayload)
         batch.commit().addOnFailureListener { status = "Could not send. ${it.localizedMessage}" }
 
-        if (storageMode == StorageMode.PHONE) {
+        // View once photos are never kept on the phone.
+        if (storageMode == StorageMode.PHONE && !isViewOnce(kind)) {
             LocalStore.save(context, me.uid, chat.id, StoredMessage(msgRef.id, me.uid, nowMillis, kind, payloadBytes, expMillis, replyId))
             atMap[msgRef.id] = nowMillis
             val built = when (kind) {
@@ -1262,7 +1276,10 @@ fun ChatScreen(
                 val bytes = withContext(Dispatchers.IO) { file.readBytes() }
                 file.delete()
                 if (bytes.isEmpty() || bytes.size > MAX_AUDIO_BYTES) status = "Voice note too long or empty."
-                else dispatchPayload("audio", bytes, "Voice note")
+                else {
+                    val once = voiceOnce
+                    if (dispatchPayload(if (once) "once_audio" else "audio", bytes, if (once) "View once voice note" else "Voice note")) voiceOnce = false
+                }
             } catch (e: Exception) {
                 status = "Could not send voice note. ${e.localizedMessage}"
             }
@@ -1335,14 +1352,14 @@ fun ChatScreen(
         }
     }
 
-    fun sendPhotoUri(uri: Uri, tempFile: File? = null) {
+    fun sendPhotoUri(uri: Uri, tempFile: File? = null, once: Boolean = false) {
         if (sending || blocked || !memberOfChat) { tempFile?.delete(); return }
         sending = true; status = ""
         scope.launch {
             try {
                 val raw = withContext(Dispatchers.IO) { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }
                 val jpeg = withContext(Dispatchers.Default) { raw?.let { shrinkPhoto(it) } }
-                if (jpeg == null) status = "Photo too large or unreadable." else dispatchPayload("photo", jpeg, "Photo")
+                if (jpeg == null) status = "Photo too large or unreadable." else dispatchPayload(if (once) "once" else "photo", jpeg, if (once) "View once photo" else "Photo")
             } catch (e: Exception) {
                 status = "Could not send photo. ${e.localizedMessage}"
             }
@@ -1432,6 +1449,7 @@ fun ChatScreen(
     val pickDocument = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? -> if (uri != null) sendDocUri(uri) }
     val pickVideo = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? -> if (uri != null) sendVideoUri(uri) }
     val pickPhoto = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? -> if (uri != null) sendPhotoUri(uri) }
+    val pickOncePhoto = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? -> if (uri != null) sendPhotoUri(uri, once = true) }
     val takePhoto = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { saved: Boolean ->
         val path = cameraFile; cameraFile = null
         if (path != null) {
@@ -1552,6 +1570,12 @@ fun ChatScreen(
                         sourceChatId = doc.getString("quoteSourceChatId").orEmpty(),
                         sourceChatTitle = doc.getString("quoteSourceChatTitle").orEmpty()
                     )
+                }
+                if (isViewOnce(kind)) {
+                    val openedBy = (doc.get("openedBy") as? List<*>).orEmpty()
+                    val opened = if (from == me.uid) openedBy.isNotEmpty() else me.uid in openedBy
+                    atMap[doc.id] = if (doc.metadata.hasPendingWrites()) 0L else (doc.getTimestamp("at")?.toDate()?.time ?: 0L)
+                    return@mapNotNull Message(doc.id, from, kind, viewOnceLabel(kind, from == me.uid, opened), null, null, false, textMap(doc.get("reactions")), expMillis)
                 }
                 val myKey = keys[me.uid]
                 if (iv.isEmpty() || bodyText.isEmpty() || myKey.isNullOrEmpty()) {
@@ -1714,6 +1738,11 @@ fun ChatScreen(
         val text = draft.trim()
         if (text.isEmpty() || sending || blocked || !memberOfChat) return
         val targetEdit = editingMsg
+        if (targetEdit != null && !canStillEdit(atMap[targetEdit.id] ?: 0L)) {
+            editingMsg = null; draft = ""
+            status = "Messages can only be edited for 15 minutes."
+            return
+        }
         sending = true; status = ""
         scope.launch {
             try {
@@ -1729,7 +1758,7 @@ fun ChatScreen(
                             .update(mapOf("iv" to sealed.iv, "body" to Base64.encodeToString(sealed.body, Base64.NO_WRAP), "keys" to sealed.keys, "edited" to true)).await()
                     }
                     if (storageMode == StorageMode.PHONE) {
-                        LocalStore.save(context, me.uid, chat.id, StoredMessage(targetEdit.id, me.uid, System.currentTimeMillis(), "text", plainBytes, targetEdit.expiresAtMillis, quoteMap[targetEdit.id]?.messageId.orEmpty()))
+                        LocalStore.save(context, me.uid, chat.id, StoredMessage(targetEdit.id, me.uid, atMap[targetEdit.id] ?: System.currentTimeMillis(), "text", plainBytes, targetEdit.expiresAtMillis, quoteMap[targetEdit.id]?.messageId.orEmpty()))
                         localMessages = localMessages.map { if (it.id == targetEdit.id) Message(it.id, it.from, "text", text, null, null, true, it.reactions, it.expiresAtMillis) else it }
                     }
                     editingMsg = null; draft = ""; lastTypingPing = 0L; setTyping(chat.id, me.uid, false)
@@ -1742,6 +1771,16 @@ fun ChatScreen(
             }
             sending = false
         }
+    }
+
+    // Closes the edit box by itself when the 15 minutes run out.
+    LaunchedEffect(editingMsg) {
+        val target = editingMsg ?: return@LaunchedEffect
+        val sentAt = atMap[target.id] ?: 0L
+        if (sentAt <= 0L) return@LaunchedEffect
+        delay((sentAt + EDIT_WINDOW_MILLIS - System.currentTimeMillis()).coerceAtLeast(0L))
+        editingMsg = null; draft = ""
+        status = "Messages can only be edited for 15 minutes."
     }
 
     fun addSharedNote() {
@@ -2264,11 +2303,11 @@ fun ChatScreen(
                     reply = answer(QuoteMode.REPLY),
                     thread = answer(QuoteMode.THREAD),
                     quote = answer(QuoteMode.QUOTE),
-                    quoteToChat = if (menuMsg.kind == "poll" || menuMsg.kind == "capsule") null else ({ quoteTargetNote = ""; quoteTargetMsg = menuMsg }),
-                    forward = if (menuMsg.kind == "poll" || menuMsg.kind == "capsule" || menuMsg.kind == "video" || bigDoc != null) null else ({ forwardNote = ""; forwardingMsg = menuMsg }),
-                    toggleSave = { toggleStar(menuMsg) },
-                    copy = if (!isMedia && menuMsg.text.isNotEmpty()) ({ clipboard.setText(AnnotatedString(menuMsg.text)) }) else null,
-                    edit = if (own && canSend && menuMsg.kind == "text") ({ editingMsg = menuMsg; draft = menuMsg.text }) else null,
+                    quoteToChat = if (menuMsg.kind == "poll" || menuMsg.kind == "capsule" || isViewOnce(menuMsg.kind)) null else ({ quoteTargetNote = ""; quoteTargetMsg = menuMsg }),
+                    forward = if (menuMsg.kind == "poll" || isViewOnce(menuMsg.kind) || menuMsg.kind == "capsule" || menuMsg.kind == "video" || bigDoc != null) null else ({ forwardNote = ""; forwardingMsg = menuMsg }),
+                    toggleSave = if (isViewOnce(menuMsg.kind)) null else ({ toggleStar(menuMsg) }),
+                    copy = if (!isMedia && !isViewOnce(menuMsg.kind) && menuMsg.text.isNotEmpty()) ({ clipboard.setText(AnnotatedString(menuMsg.text)) }) else null,
+                    edit = if (own && canSend && menuMsg.kind == "text" && canStillEdit(atMap[menuMsg.id] ?: 0L)) ({ editingMsg = menuMsg; draft = menuMsg.text }) else null,
                     download = if (fileBytes == null && videoFile == null) null else ({
                         val name = if (bigDoc != null) unpackDocName(menuMsg.mediaBytes!!) else videoFile?.let { "Ambra_${menuMsg.id}.${it.extension}" } ?: fileName
                         scope.launch {
@@ -2471,7 +2510,18 @@ fun ChatScreen(
                                                 val saved = Videos.file(context, info)
                                                 if (saved.exists()) { playingVideo = saved } else { Videos.download(context, chat.id, me.uid, info) }
                                             }
-                                        } else if (msg.kind == "photo" && bytes != null) viewingPhoto = bytes },
+                                        } else if (msg.kind == "photo" && bytes != null) viewingPhoto = bytes else if (isViewOnce(msg.kind) && !mine) {
+                                            scope.launch {
+                                                try {
+                                                    val picture = openViewOnce(chat.id, msg.id, me.uid)
+                                                    if (picture == null) status = "This was already opened."
+                                                    else if (msg.kind == "once_audio") { stopPlayback(); playingOnce = picture }
+                                                    else viewingOnce = picture
+                                                } catch (_: Exception) {
+                                                    status = "Connect to the internet to open this."
+                                                }
+                                            }
+                                        } },
                                         onLongClick = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); selectedMsg = msg }
                                     )
                                     .padding(if (msg.photo != null) 6.dp else 12.dp)
@@ -2608,6 +2658,8 @@ fun ChatScreen(
 
         if (capsulePickerOpen) CapsulePicker(onPick = { sendCapsule(it) }, onDismiss = { capsulePickerOpen = false })
         viewingPhoto?.let { bytes -> PhotoViewer(bytes) { viewingPhoto = null } }
+        viewingOnce?.let { bytes -> ViewOnceViewer(bytes) { viewingOnce = null } }
+        playingOnce?.let { bytes -> ViewOnceVoicePlayer(bytes) { playingOnce = null } }
         playingVideo?.let { file -> VideoPlayer(file) { playingVideo = null } }
         Videos.progress["up:${chat.id}"]?.let { amount ->
             Column(Modifier.fillMaxWidth().background(Card).padding(horizontal = 16.dp, vertical = 8.dp)) {
@@ -2618,6 +2670,13 @@ fun ChatScreen(
         }
         Videos.problems["up:${chat.id}"]?.let { Text(it, color = Red, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp).tap { Videos.problems.remove("up:${chat.id}") }) }
         if (status.isNotEmpty()) Text(status, color = Red, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+
+        AnimatedVisibility(visible = voiceOnce) {
+            Row(Modifier.fillMaxWidth().background(Card).padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("\u2460  Next voice note plays once", color = Yellow, fontSize = 13.sp)
+                LinkButton("Cancel", Grey) { voiceOnce = false }
+            }
+        }
 
         AnimatedVisibility(visible = editingMsg != null) {
             Row(Modifier.fillMaxWidth().background(Card).border(BorderStroke(1.dp, Hairline)).padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -2650,6 +2709,11 @@ fun ChatScreen(
                     CmpEmojiTile("Contact", "\uD83D\uDC64") { attachOpen = false; contactPickerOpen = true; stickersOpen = false; pollOpen = false }
                     CmpEmojiTile("Poll", "\uD83D\uDCCA") { attachOpen = false; pollOpen = true; stickersOpen = false; contactPickerOpen = false }
                     CmpEmojiTile("Stickers", "\uD83D\uDE0A") { attachOpen = false; stickersOpen = true; pollOpen = false; contactPickerOpen = false }
+                }
+                Row(Modifier.fillMaxWidth()) {
+                    CmpEmojiTile("Once photo", "\u2460") { attachOpen = false; if (!sending) { AppLock.expectReturn(); pickOncePhoto.launch("image/*") } }
+                    Spacer(Modifier.width(24.dp))
+                    CmpEmojiTile("Once voice", "\uD83C\uDFA4") { attachOpen = false; voiceOnce = true }
                 }
             }
         }
