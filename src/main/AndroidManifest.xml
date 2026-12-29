@@ -40,6 +40,10 @@
         </provider>
 
         <receiver
+            android:name=".ReplyReceiver"
+            android:exported="false" />
+
+        <receiver
             android:name=".CapsuleAlarm"
             android:exported="false" />
 
