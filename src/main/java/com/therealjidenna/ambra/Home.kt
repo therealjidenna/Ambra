@@ -331,6 +331,8 @@ private fun decryptPreviewText(uid: String, chat: Convo): String {
         "location" -> "${prefix}Check-in location"
         "document" -> "${prefix}Document"
         "poll" -> "${prefix}Poll"
+        "once" -> "${prefix}View once photo"
+        "once_audio" -> "${prefix}View once voice note"
         "capsule" -> "${prefix}\u231B Time capsule"
         "bluetooth_beam" -> "${prefix}Bluetooth beam"
         else -> prefix + String(plain, Charsets.UTF_8).replace('\n', ' ')
@@ -1137,6 +1139,12 @@ private fun NewMessageScreen(
         Spacer(Modifier.height(10.dp))
         Field(query, { query = it }, "Username or PIN")
         Line()
+        var showMyQr by remember { mutableStateOf(false) }
+        Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+            LinkButton("Scan QR code", Yellow) { scanAmbraQr(context) { query = it } }
+            if (me.pin.isNotEmpty()) LinkButton("My QR code", Yellow) { showMyQr = true }
+        }
+        if (showMyQr) MyQrDialog(me.name, me.pin) { showMyQr = false }
         found?.let { person ->
             Spacer(Modifier.height(10.dp))
             Row(Modifier.fillMaxWidth().clip(shape).background(Card).border(1.dp, Yellow, shape).tap {
@@ -1413,6 +1421,9 @@ private fun MyProfileScreen(
 
         Spacer(Modifier.height(20.dp))
         ProfileRow("\uD83D\uDC64", "Edit profile", onAccount)
+        var showMyQr by remember { mutableStateOf(false) }
+        if (me.pin.isNotEmpty()) ProfileRow("\uD83D\uDD33", "My QR code") { showMyQr = true }
+        if (showMyQr) MyQrDialog(me.name, me.pin) { showMyQr = false }
         if (me.pin.isNotEmpty()) ProfileRow("\uD83D\uDD17", "Share my PIN") {
             val send = Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, "Add me on Ambra. My PIN is ${formatPin(me.pin)}") }
             AppLock.expectReturn()
@@ -1835,7 +1846,7 @@ private fun AccountScreen(auth: FirebaseAuth, user: FirebaseUser, me: Me, onProf
 
 /* ---------- Broadcast: one message sent to many people, each as their own private chat ---------- */
 
-private suspend fun sendTextTo(context: android.content.Context, me: Me, target: Convo, text: String): Boolean {
+internal suspend fun sendTextTo(context: android.content.Context, me: Me, target: Convo, text: String): Boolean {
     val bytes = text.toByteArray(Charsets.UTF_8)
     val recipients = (target.members + me.uid).distinct()
     val keys = publicKeysFor(recipients)
