@@ -4,9 +4,12 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.app.RemoteInput
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.os.Build
 import android.util.Base64
 import com.google.android.gms.tasks.Tasks
 import com.google.firebase.auth.FirebaseAuth
@@ -20,6 +23,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -256,6 +260,8 @@ class PushService : FirebaseMessagingService() {
             "capsule" -> "Time capsule"
             "document" -> "Document"
             "poll" -> "Poll"
+            "once" -> "View once photo"
+            "once_audio" -> "View once voice note"
             else -> String(plain, Charsets.UTF_8).replace('\n', ' ')
         }
         if (!chat.group) return text
@@ -282,7 +288,83 @@ class PushService : FirebaseMessagingService() {
             .setShowWhen(true)
             .setCategory(Notification.CATEGORY_MESSAGE)
             .setColor(0xFFFFD60A.toInt())
+            .addAction(replyAction(this, chatId))
             .build()
         runCatching { getSystemService(NotificationManager::class.java)?.notify(chatId, 1, note) }
+    }
+}
+
+private const val REPLY_TEXT = "reply_text"
+private const val REPLY_CHAT = "chat_id"
+
+/** The "Reply" box under a message notification. */
+private fun replyAction(context: Context, chatId: String): Notification.Action {
+    val intent = Intent(context, ReplyReceiver::class.java).putExtra(REPLY_CHAT, chatId)
+    // Android has to be able to add the typed words, so this one must be changeable.
+    val changeable = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
+    val pending = PendingIntent.getBroadcast(
+        context, chatId.hashCode(), intent, changeable or PendingIntent.FLAG_UPDATE_CURRENT
+    )
+    val builder = Notification.Action.Builder(
+        android.graphics.drawable.Icon.createWithResource(context, android.R.drawable.ic_menu_send),
+        "Reply",
+        pending
+    ).addRemoteInput(RemoteInput.Builder(REPLY_TEXT).setLabel("Message").build())
+    // A locked phone must be unlocked before it can send.
+    if (Build.VERSION.SDK_INT >= 31) builder.setAuthenticationRequired(true)
+    return builder.build()
+}
+
+/** Sends what you typed in the notification, encrypted like any other message. */
+class ReplyReceiver : BroadcastReceiver() {
+
+    override fun onReceive(context: Context, intent: Intent) {
+        val chatId = intent.getStringExtra(REPLY_CHAT) ?: return
+        val text = RemoteInput.getResultsFromIntent(intent)?.getCharSequence(REPLY_TEXT)?.toString()?.trim().orEmpty()
+        if (text.isEmpty()) return
+        val app = context.applicationContext
+        val pending = goAsync()
+        pushScope.launch {
+            try {
+                val sent = withTimeoutOrNull(9_000) { send(app, chatId, text) } == true
+                showResult(app, chatId, if (sent) "You: $text" else "Couldn't confirm your reply was sent. Open Ambra to check.")
+            } finally {
+                pending.finish()
+            }
+        }
+    }
+
+    private suspend fun send(context: Context, chatId: String, text: String): Boolean {
+        return runCatching {
+            val uid = FirebaseAuth.getInstance().currentUser?.uid ?: return false
+            val me = LocalStore.loadMe(context, uid) ?: return false
+            val chat = convoFrom(Tasks.await(db().collection("chats").document(chatId).get(), 5, TimeUnit.SECONDS))
+            if (uid !in chat.members) return false
+            if (!sendTextTo(context, me, chat, text)) return false
+            callWorker("/notify", JSONObject().put("chatId", chatId))
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun showResult(context: Context, chatId: String, line: String) {
+        makeChannels(context)
+        val open = PendingIntent.getActivity(
+            context,
+            chatId.hashCode(),
+            Intent(context, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val shown = if (AppSettings.previews(context) || !line.startsWith("You: ")) line else "Reply sent"
+        val note = Notification.Builder(context, MESSAGE_CHANNEL)
+            .setSmallIcon(android.R.drawable.stat_notify_chat)
+            .setContentTitle("Ambra")
+            .setContentText(shown)
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
+            .setColor(0xFFFFD60A.toInt())
+            .build()
+        runCatching { context.getSystemService(NotificationManager::class.java)?.notify(chatId, 1, note) }
     }
 }
