@@ -588,6 +588,7 @@ fun HomeScreen(auth: FirebaseAuth, user: FirebaseUser, onSignedOut: () -> Unit) 
     var showAccount by remember { mutableStateOf(false) }
     var showBluetooth by remember { mutableStateOf(false) }
     var showUpdates by remember { mutableStateOf(false) }
+    var showSocial by remember { mutableStateOf(false) }
     var showAdmin by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var showStarred by remember { mutableStateOf(false) }
@@ -715,6 +716,7 @@ fun HomeScreen(auth: FirebaseAuth, user: FirebaseUser, onSignedOut: () -> Unit) 
             NewMessageScreen(current, { showNewChat = false }, { showNewChat = false; newGroup = true }, { showNewChat = false; showBroadcast = true }, { showNewChat = false; showBluetooth = true }) { showNewChat = false; openReq = OpenChatRequest(it) }
         }
         newGroup -> { BackHandler { newGroup = false }; NewGroupScreen(current, { newGroup = false }) { newGroup = false; openReq = OpenChatRequest(it) } }
+        showSocial -> { BackHandler { showSocial = false }; SocialScreen(current) { showSocial = false } }
         showUpdates -> { BackHandler { showUpdates = false }; UpdatesScreen(current) { showUpdates = false } }
         showBroadcast -> { BackHandler { showBroadcast = false }; BroadcastScreen(current) { showBroadcast = false } }
         showAdmin -> { BackHandler { showAdmin = false }; AdminScreen(current) { showAdmin = false } }
@@ -725,7 +727,7 @@ fun HomeScreen(auth: FirebaseAuth, user: FirebaseUser, onSignedOut: () -> Unit) 
             BackHandler { showMyProfile = false }
             MyProfileScreen(current, adminUser, { showMyProfile = false }, { showSettings = true }, { showAccount = true }, { showAdmin = true }) { updated -> me = updated; LocalStore.saveMe(context, updated) }
         }
-        else -> ChatListScreen(current, { showSettings = true }, { showMyProfile = true }, { showBluetooth = true }, { showUpdates = true }, { newGroup = true }, { showNewChat = true }, { showBroadcast = true }, { showStarred = true }, { profileChat = it }, onOpenAt = { chat, messageId -> openReq = OpenChatRequest(chat, highlightId = messageId) }) { openReq = OpenChatRequest(it) }
+        else -> ChatListScreen(current, { showSettings = true }, { showMyProfile = true }, { showBluetooth = true }, { showUpdates = true }, { showSocial = true }, { newGroup = true }, { showNewChat = true }, { showBroadcast = true }, { showStarred = true }, { profileChat = it }, onOpenAt = { chat, messageId -> openReq = OpenChatRequest(chat, highlightId = messageId) }) { openReq = OpenChatRequest(it) }
     }
 }
 
@@ -737,6 +739,7 @@ private fun ChatListScreen(
     onMyProfile: () -> Unit,
     onBluetooth: () -> Unit,
     onUpdates: () -> Unit,
+    onSocial: () -> Unit,
     onNewGroup: () -> Unit,
     onNewChat: () -> Unit,
     onBroadcast: () -> Unit,
@@ -1092,7 +1095,7 @@ private fun ChatListScreen(
             DockItem(DockIcon.UPDATES, "Updates", false) { onUpdates() }
             Spacer(Modifier.width(68.dp))
             DockItem(DockIcon.BLUETOOTH, "Beam", false) { onBluetooth() }
-            DockItem(DockIcon.CALLS, "Calls", false) { Toast.makeText(context, "Calls are coming soon.", Toast.LENGTH_SHORT).show() }
+            DockItem(DockIcon.SOCIAL, "Social", false) { onSocial() }
         }
         FabMenu(fabActions, Modifier.fillMaxSize(), bottomOffset = 16.dp, centered = true)
         if (searchOpen) SearchScreen(me, chats, previews, avatars, { searchOpen = false }, onOpen)
@@ -1453,7 +1456,7 @@ private fun ProfileRow(icon: String, label: String, onClick: () -> Unit) {
     }
 }
 
-private enum class DockIcon { CHATS, UPDATES, BLUETOOTH, CALLS }
+private enum class DockIcon { CHATS, UPDATES, BLUETOOTH, SOCIAL }
 
 @Composable
 private fun DockItem(icon: DockIcon, label: String, selected: Boolean, onClick: () -> Unit) {
@@ -1481,11 +1484,11 @@ private fun DockItem(icon: DockIcon, label: String, selected: Boolean, onClick: 
                     moveTo(w * 0.25f, w * 0.3f); lineTo(w * 0.75f, w * 0.7f); lineTo(w * 0.5f, w * 0.94f)
                     lineTo(w * 0.5f, w * 0.06f); lineTo(w * 0.75f, w * 0.3f); lineTo(w * 0.25f, w * 0.7f)
                 }
-                DockIcon.CALLS -> path {
-                    moveTo(w * 0.14f, w * 0.14f); lineTo(w * 0.34f, w * 0.1f); lineTo(w * 0.45f, w * 0.34f)
-                    lineTo(w * 0.33f, w * 0.44f); quadraticBezierTo(w * 0.42f, w * 0.63f, w * 0.57f, w * 0.68f)
-                    lineTo(w * 0.67f, w * 0.56f); lineTo(w * 0.9f, w * 0.66f); lineTo(w * 0.87f, w * 0.87f)
-                    quadraticBezierTo(w * 0.2f, w * 0.94f, w * 0.14f, w * 0.14f); close()
+                DockIcon.SOCIAL -> {
+                    drawCircle(tint, radius = w * 0.17f, center = Offset(w * 0.36f, w * 0.3f), style = line)
+                    path { moveTo(w * 0.06f, w * 0.88f); quadraticBezierTo(w * 0.36f, w * 0.34f, w * 0.66f, w * 0.88f) }
+                    drawCircle(tint, radius = w * 0.12f, center = Offset(w * 0.74f, w * 0.36f), style = line)
+                    path { moveTo(w * 0.68f, w * 0.62f); quadraticBezierTo(w * 0.88f, w * 0.56f, w * 0.96f, w * 0.82f) }
                 }
             }
         }
@@ -1830,6 +1833,7 @@ private fun AccountScreen(auth: FirebaseAuth, user: FirebaseUser, me: Me, onProf
                             val mine = db().collection("chats").whereArrayContains("members", me.uid).get().await()
                             mine.documents.map { convoFrom(it) }.filter { it.group }.forEach { leaveGroup(it, me.uid).await() }
                             if (me.pin.isNotEmpty()) db().collection("pins").document(me.pin).delete().await()
+                            runCatching { deleteMySocial(me.uid) }
                             db().collection("usernames").document(me.username).delete().await()
                             runCatching { db().collection("users").document(me.uid).collection("private").document("info").delete().await() }
                             db().collection("users").document(me.uid).delete().await()
