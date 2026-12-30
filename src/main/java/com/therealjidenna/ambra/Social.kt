@@ -9,6 +9,7 @@ import android.graphics.Matrix
 import android.media.ExifInterface
 import android.net.Uri
 import android.util.Base64
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -31,6 +32,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -47,9 +50,11 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import com.google.firebase.firestore.AggregateSource
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.Query
@@ -249,7 +254,7 @@ private fun SheetCard(title: String, onClose: () -> Unit, content: @Composable C
 }
 
 @Composable
-private fun CommentsSheet(me: Me, post: Post, blocked: Set<String>, onClose: () -> Unit) {
+private fun CommentsSheet(me: Me, post: Post, blocked: Set<String>, onProfile: (String) -> Unit, onClose: () -> Unit) {
     val scope = rememberCoroutineScope()
     var comments by remember { mutableStateOf(listOf<Comment>()) }
     var draft by remember { mutableStateOf("") }
@@ -328,7 +333,7 @@ private fun CommentsSheet(me: Me, post: Post, blocked: Set<String>, onClose: () 
         LazyColumn(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             items(comments.filter { it.owner !in blocked }, key = { it.id }) { c ->
                 Column(Modifier.fillMaxWidth().tap { menuFor = if (menuFor == c.id) "" else c.id }) {
-                    Text("@${c.username} • ${postTime(c.at)}", color = Yellow, fontSize = 12.sp)
+                    Text("@${c.username} • ${postTime(c.at)}", color = Yellow, fontSize = 12.sp, modifier = Modifier.tap { onProfile(c.owner) })
                     Text(c.text, color = Color.White, fontSize = 15.sp)
                     if (menuFor == c.id) Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
                         if (c.owner == me.uid || post.owner == me.uid) LinkButton("Delete", Red) { remove(c.id) }
@@ -505,6 +510,49 @@ internal fun PostPhotosDialog(postId: String, onClose: () -> Unit) {
     found?.let { (first, count) -> PhotoViewer(postId, first, count, 0, onClose) }
 }
 
+/** The top of a profile page: photo, name, bio and counts. */
+@Composable
+private fun ProfileHeader(uid: String, isMe: Boolean, followed: Boolean, postCount: Int?, onFollow: () -> Unit) {
+    var name by remember(uid) { mutableStateOf("") }
+    var username by remember(uid) { mutableStateOf("") }
+    var bio by remember(uid) { mutableStateOf("") }
+    var avatar by remember(uid) { mutableStateOf("") }
+    var followers by remember(uid) { mutableStateOf<Long?>(null) }
+    var followingCount by remember(uid) { mutableStateOf<Long?>(null) }
+
+    LaunchedEffect(uid) {
+        runCatching {
+            val doc = withTimeout(20_000) { db().collection("users").document(uid).get().await() }
+            name = doc.getString("name").orEmpty()
+            username = doc.getString("username").orEmpty()
+            bio = doc.getString("bio").orEmpty()
+            avatar = doc.getString("avatarB64").orEmpty()
+        }
+    }
+    // Counted again when you follow or unfollow.
+    LaunchedEffect(uid, followed) {
+        val follows = db().collection("follows")
+        runCatching { followers = withTimeout(20_000) { follows.whereEqualTo("followed", uid).count().get(AggregateSource.SERVER).await() }.count }
+        runCatching { followingCount = withTimeout(20_000) { follows.whereEqualTo("follower", uid).count().get(AggregateSource.SERVER).await() }.count }
+    }
+
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+        AvatarBadge(name.ifBlank { username }, avatar, 92, zoomable = true, uid = uid)
+        Text(name.ifBlank { username }, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 10.dp))
+        if (username.isNotEmpty()) Text("@$username", color = Grey, fontSize = 14.sp)
+        if (bio.isNotBlank()) Text(bio, color = Color.White, fontSize = 14.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 6.dp, start = 20.dp, end = 20.dp))
+        Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+            listOf("Posts" to postCount?.toString(), "Followers" to followers?.toString(), "Following" to followingCount?.toString()).forEach { (label, value) ->
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(value ?: "...", color = Yellow, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                    Text(label, color = Grey, fontSize = 12.sp)
+                }
+            }
+        }
+        if (!isMe) PrimaryButton(if (followed) "Unfollow" else "Follow", true) { onFollow() }
+    }
+}
+
 @Composable
 private fun Segmented(labels: List<String>, selected: Int, onSelect: (Int) -> Unit) {
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Segment).padding(3.dp)) {
@@ -541,6 +589,9 @@ fun SocialScreen(me: Me, onBack: () -> Unit) {
     var sharing by remember { mutableStateOf<Post?>(null) }
     var activity by remember { mutableStateOf(listOf<Activity>()) }
     var activityOpen by remember { mutableStateOf(false) }
+    var profileUid by remember { mutableStateOf<String?>(null) }
+    val feedState = rememberLazyListState()
+    val profileState = remember(profileUid) { LazyListState() }
     val seenPrefs = remember { context.getSharedPreferences("ambra_social_${me.uid}", Context.MODE_PRIVATE) }
     var seenAt by remember { mutableStateOf(seenPrefs.getLong("activitySeen", 0L)) }
 
@@ -587,20 +638,36 @@ fun SocialScreen(me: Me, onBack: () -> Unit) {
     // The feed listens for changes, so likes and new posts show without refreshing.
     var docs by remember { mutableStateOf<List<DocumentSnapshot>?>(null) }
     val decoded = remember { ConcurrentHashMap<String, Bitmap>() }
-    DisposableEffect(refresh, limit) {
-        loading = true
-        val sub = db().collection("posts").orderBy("at", Query.Direction.DESCENDING).limit(limit.toLong())
-            .addSnapshotListener { snap, e ->
-                if (snap != null) docs = snap.documents
-                else if (e != null) { note = "Could not load posts. ${e.localizedMessage}"; loading = false }
-            }
+    DisposableEffect(refresh, limit, profileUid) {
+        val all = db().collection("posts")
+        val owner = profileUid
+        // A profile shows all of that person's posts. They are put in order on the phone.
+        val wanted = if (owner != null) all.whereEqualTo("owner", owner)
+        else all.orderBy("at", Query.Direction.DESCENDING).limit(limit.toLong())
+        val sub = wanted.addSnapshotListener { snap, e ->
+            if (snap != null) docs = snap.documents
+            else if (e != null) { note = "Could not load posts. ${e.localizedMessage}"; loading = false }
+        }
         onDispose { sub.remove() }
     }
     LaunchedEffect(docs) {
         val latest = docs ?: return@LaunchedEffect
-        posts = withContext(Dispatchers.Default) { toPosts(latest, decoded) }
+        posts = withContext(Dispatchers.Default) { toPosts(latest, decoded).sortedByDescending { it.at } }
         loading = false
     }
+
+    fun showProfile(uid: String?) {
+        activityOpen = false
+        commentsFor = null
+        menuFor = ""
+        if (uid == profileUid) return
+        composing = false
+        docs = null
+        posts = emptyList()
+        loading = true
+        profileUid = uid
+    }
+    BackHandler(enabled = profileUid != null) { showProfile(null) }
 
     fun send() {
         val text = draft.trim()
@@ -701,7 +768,10 @@ fun SocialScreen(me: Me, onBack: () -> Unit) {
         }
     }
 
-    val shown = posts.filter { it.owner !in blocked && (tab == 1 || it.owner == me.uid || it.owner in following) }
+    val shown = posts.filter {
+        it.owner !in blocked &&
+            if (profileUid != null) it.owner == profileUid else tab == 1 || it.owner == me.uid || it.owner in following
+    }
 
     val news = activity.filter { it.from !in blocked }
     val unseen = news.count { it.at > seenAt }
@@ -716,7 +786,7 @@ fun SocialScreen(me: Me, onBack: () -> Unit) {
         post.photo?.let { first -> PhotoViewer(post.id, first, post.photoCount, page) { viewing = null } }
     }
     commentsFor?.let { post ->
-        CommentsSheet(me, post, blocked) { commentsFor = null }
+        CommentsSheet(me, post, blocked, onProfile = { showProfile(it) }) { commentsFor = null }
     }
     sharing?.let { post ->
         ShareSheet(me, post, blocked, onDone = { note = it; sharing = null }) { sharing = null }
@@ -725,7 +795,7 @@ fun SocialScreen(me: Me, onBack: () -> Unit) {
         if (news.isEmpty()) Text("Likes, comments and new followers show here.", color = Grey, fontSize = 13.sp, modifier = Modifier.padding(vertical = 8.dp))
         LazyColumn(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             items(news, key = { it.id }) { a ->
-                Column {
+                Column(Modifier.fillMaxWidth().tap { showProfile(a.from) }) {
                     Text(activityLine(a), color = Color.White, fontSize = 15.sp)
                     Text(postTime(a.at), color = Grey, fontSize = 12.sp)
                 }
@@ -736,22 +806,37 @@ fun SocialScreen(me: Me, onBack: () -> Unit) {
     Column(Modifier.fillMaxSize().background(Black).padding(horizontal = 16.dp)) {
         Spacer(Modifier.height(8.dp))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            LinkButton("Back", onClick = onBack)
+            LinkButton("Back", onClick = { if (profileUid != null) showProfile(null) else onBack() })
             Spacer(Modifier.weight(1f))
             LinkButton("Refresh", Grey) { refresh++ }
-            Spacer(Modifier.width(18.dp))
-            LinkButton(if (composing) "Cancel" else "New post") { composing = !composing }
+            if (profileUid == null) {
+                Spacer(Modifier.width(18.dp))
+                LinkButton("My profile", Grey) { showProfile(me.uid) }
+                Spacer(Modifier.width(18.dp))
+                LinkButton(if (composing) "Cancel" else "New post") { composing = !composing }
+            }
         }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.weight(1f)) { Title("Social") }
-            LinkButton(if (unseen > 0) "Activity ($unseen)" else "Activity", if (unseen > 0) Yellow else Grey) { openActivity() }
+        if (profileUid == null) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) { Title("Social") }
+                LinkButton(if (unseen > 0) "Activity ($unseen)" else "Activity", if (unseen > 0) Yellow else Grey) { openActivity() }
+            }
+            Spacer(Modifier.height(10.dp))
+            Segmented(listOf("Following", "Discover"), tab) { tab = it; menuFor = "" }
         }
-        Spacer(Modifier.height(10.dp))
-        Segmented(listOf("Following", "Discover"), tab) { tab = it; menuFor = "" }
         Spacer(Modifier.height(10.dp))
         if (note.isNotEmpty()) Text(note, color = Yellow, fontSize = 13.sp, modifier = Modifier.padding(bottom = 8.dp))
 
-        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
+        LazyColumn(
+            Modifier.weight(1f), state = if (profileUid == null) feedState else profileState,
+            verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 24.dp)
+        ) {
+            profileUid?.let { uid ->
+                item(key = "profile") {
+                    if (uid in blocked) Text("You blocked this person. You can unblock them in Account & Profile.", color = Grey, fontSize = 14.sp)
+                    else ProfileHeader(uid, uid == me.uid, uid in following, if (loading) null else shown.size) { toggleFollow(uid) }
+                }
+            }
             if (composing) item(key = "composer") {
                 Column {
                     BasicTextField(
@@ -782,7 +867,7 @@ fun SocialScreen(me: Me, onBack: () -> Unit) {
             }
             if (shown.isEmpty()) item(key = "empty") {
                 Text(
-                    if (loading) "Loading..." else if (tab == 0) "Follow people in Discover to see their posts here." else "No posts yet.",
+                    if (loading) "Loading..." else if (profileUid != null) "No posts yet." else if (tab == 0) "Follow people in Discover to see their posts here." else "No posts yet.",
                     color = Grey, fontSize = 14.sp, modifier = Modifier.padding(vertical = 30.dp)
                 )
             }
@@ -793,11 +878,11 @@ fun SocialScreen(me: Me, onBack: () -> Unit) {
                         .border(BorderStroke(1.dp, Hairline), RoundedCornerShape(18.dp)).padding(14.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(36.dp).clip(CircleShape).background(Yellow), contentAlignment = Alignment.Center) {
+                        Box(Modifier.tap { showProfile(post.owner) }.size(36.dp).clip(CircleShape).background(Yellow), contentAlignment = Alignment.Center) {
                             Text(post.name.ifBlank { post.username }.take(1).uppercase(), color = Black, fontWeight = FontWeight.Bold)
                         }
                         Spacer(Modifier.width(10.dp))
-                        Column(Modifier.weight(1f)) {
+                        Column(Modifier.weight(1f).tap { showProfile(post.owner) }) {
                             Text(post.name, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                             Text("@${post.username} • ${postTime(post.at)}", color = Grey, fontSize = 12.sp, maxLines = 1)
                         }
@@ -826,7 +911,7 @@ fun SocialScreen(me: Me, onBack: () -> Unit) {
                     }
                 }
             }
-            if (posts.size >= limit) item(key = "more") { LinkButton("Load more") { limit += PAGE } }
+            if (profileUid == null && posts.size >= limit) item(key = "more") { LinkButton("Load more") { limit += PAGE } }
         }
     }
 }
