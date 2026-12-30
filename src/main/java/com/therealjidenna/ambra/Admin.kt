@@ -67,7 +67,8 @@ private data class ReportRow(
     val username: String,
     val reason: String,
     val at: Long,
-    val postId: String = ""
+    val postId: String = "",
+    val commentPath: String = ""
 )
 
 private data class BannedRow(val uid: String, val username: String, val reason: String)
@@ -185,7 +186,8 @@ fun AdminScreen(me: Me, onBack: () -> Unit) {
                     d.getString("reportedUsername").orEmpty(),
                     d.getString("reason").orEmpty(),
                     d.getTimestamp("createdAt")?.toDate()?.time ?: 0L,
-                    d.getString("chatId").orEmpty().let { if (it.startsWith("post:")) it.removePrefix("post:") else "" }
+                    d.getString("chatId").orEmpty().let { if (it.startsWith("post:")) it.removePrefix("post:") else "" },
+                    d.getString("chatId").orEmpty().let { if (it.startsWith("comment:")) it.removePrefix("comment:") else "" }
                 )
             }
             val bannedDocs = withTimeout(20_000) { db().collection("banned").get().await() }
@@ -270,10 +272,28 @@ fun AdminScreen(me: Me, onBack: () -> Unit) {
     fun removePost(postId: String, reportId: String) {
         scope.launch {
             try {
-                withTimeout(20_000) { db().collection("posts").document(postId).delete().await() }
+                withTimeout(30_000) {
+                    val post = db().collection("posts").document(postId)
+                    post.collection("comments").get().await().documents.forEach { it.reference.delete().await() }
+                    post.delete().await()
+                }
                 dismiss(reportId)
             } catch (e: Exception) {
                 note = "Could not remove the post. ${e.localizedMessage}"
+            }
+        }
+    }
+
+    fun removeComment(path: String, reportId: String) {
+        scope.launch {
+            try {
+                val (postId, commentId) = path.split('/', limit = 2)
+                withTimeout(20_000) {
+                    db().collection("posts").document(postId).collection("comments").document(commentId).delete().await()
+                }
+                dismiss(reportId)
+            } catch (e: Exception) {
+                note = "Could not remove the comment. ${e.localizedMessage}"
             }
         }
     }
@@ -368,6 +388,7 @@ fun AdminScreen(me: Me, onBack: () -> Unit) {
                                 LinkButton("Remove post", Red) { removePost(r.postId, r.id) }
                             }
                         }
+                        if (r.commentPath.isNotEmpty()) LinkButton("Remove comment", Red) { removeComment(r.commentPath, r.id) }
                         Spacer(Modifier.height(10.dp))
                         if (confirmId == r.id) {
                             Text("Ban @${r.username}?", color = Color.White, fontSize = 15.sp)
