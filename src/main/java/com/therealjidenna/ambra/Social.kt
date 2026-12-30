@@ -1,3 +1,5 @@
+@file:OptIn(ExperimentalFoundationApi::class)
+
 package com.therealjidenna.ambra
 
 import android.content.Context
@@ -10,6 +12,20 @@ import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -34,13 +50,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
-import com.google.firebase.firestore.AggregateSource
+import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.Query
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -49,6 +62,7 @@ import java.io.ByteArrayOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 /*
  * The Social tab. Posts here are PUBLIC to everyone signed in to Ambra
@@ -58,6 +72,7 @@ import java.util.Locale
 private const val PAGE = 20
 private const val MAX_TEXT = 1000
 private const val MAX_PHOTO_BYTES = 150_000
+private const val MAX_PHOTOS = 4
 
 private data class Post(
     val id: String,
@@ -68,7 +83,7 @@ private data class Post(
     val photo: Bitmap?,
     val at: Long,
     val likedBy: List<String> = emptyList(),
-    val comments: Long = 0L
+    val photoCount: Int = 0
 )
 
 private data class Comment(val id: String, val owner: String, val username: String, val text: String, val at: Long)
@@ -97,16 +112,39 @@ private suspend fun tell(me: Me, owner: String, type: String, itemId: String) {
     }
 }
 
-private suspend fun countComments(postId: String): Long = runCatching {
-    withTimeout(10_000) { postRef(postId).collection("comments").count().get(AggregateSource.SERVER).await() }.count
-}.getOrDefault(0L)
+/** The number on the Comments button. Updates by itself while the post is on screen. */
+@Composable
+private fun commentCount(postId: String, blocked: Set<String>): Int {
+    var owners by remember(postId) { mutableStateOf(listOf<String>()) }
+    DisposableEffect(postId) {
+        val sub = postRef(postId).collection("comments").addSnapshotListener { snap, _ ->
+            if (snap != null) owners = snap.documents.map { it.getString("owner").orEmpty() }
+        }
+        onDispose { sub.remove() }
+    }
+    return owners.count { it !in blocked }
+}
 
-private suspend fun deletePost(postId: String) {
+internal suspend fun deletePost(postId: String) {
     runCatching {
         postRef(postId).collection("comments").get().await().documents.forEach { it.reference.delete().await() }
     }
+    // Extra photos go first: the rules need the post to know who owns them.
+    val count = (postRef(postId).get().await().getLong("count") ?: 1L).toInt().coerceAtMost(MAX_PHOTOS)
+    for (i in 1 until count) postRef(postId).collection("photos").document(i.toString()).delete().await()
     postRef(postId).delete().await()
 }
+
+private fun decodePhoto(data: String): Bitmap? = if (data.isEmpty()) null else runCatching {
+    val bytes = Base64.decode(data, Base64.NO_WRAP)
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+}.getOrNull()
+
+/** Photos 2 to 4 are stored apart, and only downloaded when someone swipes to them. */
+private suspend fun loadExtraPhoto(postId: String, index: Int): Bitmap? = runCatching {
+    val doc = withTimeout(20_000) { postRef(postId).collection("photos").document(index.toString()).get().await() }
+    withContext(Dispatchers.Default) { decodePhoto(doc.getString("data").orEmpty()) }
+}.getOrNull()
 
 private fun postTime(millis: Long): String =
     if (millis <= 0L) "Now" else SimpleDateFormat("d MMM, h:mm a", Locale.getDefault()).format(Date(millis))
@@ -154,46 +192,40 @@ suspend fun deleteMySocial(uid: String) {
     follows.documents.forEach { it.reference.delete().await() }
 }
 
-private suspend fun loadPosts(limit: Int): List<Post> {
-    val snap = withTimeout(20_000) {
-        db().collection("posts").orderBy("at", Query.Direction.DESCENDING).limit(limit.toLong()).get().await()
-    }
-    return withContext(Dispatchers.Default) {
-        snap.documents.map { d ->
-            val photo = d.getString("photo").orEmpty()
-            Post(
-                d.id,
-                d.getString("owner").orEmpty(),
-                d.getString("username").orEmpty(),
-                d.getString("name").orEmpty(),
-                d.getString("text").orEmpty(),
-                if (photo.isEmpty()) null else runCatching {
-                    val bytes = Base64.decode(photo, Base64.NO_WRAP)
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                }.getOrNull(),
-                d.getTimestamp("at")?.toDate()?.time ?: 0L,
-                (d.get("likedBy") as? List<*>).orEmpty().map { it.toString() }
-            )
-        }
-    }.let { list ->
-        // Comment counts are fetched together, so the feed does not wait for them one by one.
-        coroutineScope { list.map { async { it.copy(comments = countComments(it.id)) } }.awaitAll() }
-    }
+/** Turns stored posts into feed cards. Photos already decoded are reused. */
+private fun toPosts(docs: List<DocumentSnapshot>, photos: MutableMap<String, Bitmap>): List<Post> = docs.map { d ->
+    val first = photos[d.id] ?: decodePhoto(d.getString("photo").orEmpty())?.also { photos[d.id] = it }
+    Post(
+        d.id,
+        d.getString("owner").orEmpty(),
+        d.getString("username").orEmpty(),
+        d.getString("name").orEmpty(),
+        d.getString("text").orEmpty(),
+        first,
+        // A post you have just sent has no server time yet, so an estimate is used.
+        d.getTimestamp("at", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)?.toDate()?.time ?: 0L,
+        (d.get("likedBy") as? List<*>).orEmpty().map { it.toString() },
+        if (first == null) 0 else (d.getLong("count") ?: 1L).toInt().coerceIn(1, MAX_PHOTOS)
+    )
 }
 
-private suspend fun publish(me: Me, text: String, photo: ByteArray?) {
-    withTimeout(20_000) {
-        db().collection("posts").add(
-            mapOf(
-                "owner" to me.uid,
-                "username" to me.username,
-                "name" to me.name,
-                "text" to text,
-                "photo" to (photo?.let { Base64.encodeToString(it, Base64.NO_WRAP) } ?: ""),
-                "at" to FieldValue.serverTimestamp()
-            )
-        ).await()
-    }
+private suspend fun publish(me: Me, text: String, photos: List<ByteArray>) {
+    val post = db().collection("posts").document()
+    val encoded = photos.map { Base64.encodeToString(it, Base64.NO_WRAP) }
+    // All or nothing, so a post never appears with photos missing.
+    val batch = db().batch()
+    val fields = mutableMapOf<String, Any>(
+        "owner" to me.uid,
+        "username" to me.username,
+        "name" to me.name,
+        "text" to text,
+        "photo" to (encoded.firstOrNull() ?: ""),
+        "at" to FieldValue.serverTimestamp()
+    )
+    if (encoded.size > 1) fields["count"] = encoded.size
+    batch.set(post, fields)
+    for (i in 1 until encoded.size) batch.set(post.collection("photos").document(i.toString()), mapOf("data" to encoded[i]))
+    withTimeout(60_000) { batch.commit().await() }
 }
 
 private suspend fun readBytes(context: Context, uri: Uri): ByteArray? = withContext(Dispatchers.IO) {
@@ -217,27 +249,31 @@ private fun SheetCard(title: String, onClose: () -> Unit, content: @Composable C
 }
 
 @Composable
-private fun CommentsSheet(me: Me, post: Post, blocked: Set<String>, onCount: (Long) -> Unit, onClose: () -> Unit) {
+private fun CommentsSheet(me: Me, post: Post, blocked: Set<String>, onClose: () -> Unit) {
     val scope = rememberCoroutineScope()
     var comments by remember { mutableStateOf(listOf<Comment>()) }
     var draft by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("Loading...") }
     var busy by remember { mutableStateOf(false) }
-    var refresh by remember { mutableStateOf(0) }
     var menuFor by remember { mutableStateOf("") }
     val list = postRef(post.id).collection("comments")
 
-    LaunchedEffect(refresh) {
-        try {
-            val snap = withTimeout(20_000) { list.orderBy("at").limitToLast(100).get().await() }
-            comments = snap.documents.map { d ->
-                Comment(d.id, d.getString("owner").orEmpty(), d.getString("username").orEmpty(), d.getString("text").orEmpty(), d.getTimestamp("at")?.toDate()?.time ?: 0L)
+    // New comments appear as they arrive.
+    DisposableEffect(post.id) {
+        val sub = list.orderBy("at").limitToLast(100).addSnapshotListener { snap, e ->
+            if (snap != null) {
+                comments = snap.documents.map { d ->
+                    Comment(
+                        d.id, d.getString("owner").orEmpty(), d.getString("username").orEmpty(), d.getString("text").orEmpty(),
+                        d.getTimestamp("at", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)?.toDate()?.time ?: 0L
+                    )
+                }
+                note = if (comments.isEmpty()) "No comments yet." else ""
+            } else if (e != null) {
+                note = "Could not load comments. ${e.localizedMessage}"
             }
-            note = if (comments.isEmpty()) "No comments yet." else ""
-            onCount(countComments(post.id))
-        } catch (e: Exception) {
-            note = "Could not load comments. ${e.localizedMessage}"
         }
+        onDispose { sub.remove() }
     }
 
     fun add() {
@@ -250,7 +286,7 @@ private fun CommentsSheet(me: Me, post: Post, blocked: Set<String>, onCount: (Lo
                 withTimeout(20_000) {
                     ref.set(mapOf("owner" to me.uid, "username" to me.username, "text" to text, "at" to FieldValue.serverTimestamp())).await()
                 }
-                draft = ""; refresh++
+                draft = ""
                 tell(me, post.owner, "comment", "comment_${ref.id}")
             } catch (e: Exception) {
                 note = "Could not comment. ${e.localizedMessage}"
@@ -262,7 +298,7 @@ private fun CommentsSheet(me: Me, post: Post, blocked: Set<String>, onCount: (Lo
     fun remove(id: String) {
         menuFor = ""
         scope.launch {
-            try { withTimeout(20_000) { list.document(id).delete().await() }; refresh++ }
+            try { withTimeout(20_000) { list.document(id).delete().await() } }
             catch (e: Exception) { note = "Could not delete. ${e.localizedMessage}" }
         }
     }
@@ -361,6 +397,115 @@ private fun ShareSheet(me: Me, post: Post, blocked: Set<String>, onDone: (String
 }
 
 @Composable
+private fun Dots(count: Int, current: Int, modifier: Modifier = Modifier) {
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        repeat(count) { Box(Modifier.size(7.dp).clip(CircleShape).background(if (it == current) Yellow else Grey)) }
+    }
+}
+
+/** The photos on a post: swipe between them, tap to open, double-tap to like. */
+@Composable
+private fun PostPhotos(post: Post, onOpen: (Int) -> Unit, onDoubleTap: () -> Unit) {
+    val first = post.photo ?: return
+    val pager = rememberPagerState(pageCount = { post.photoCount })
+    val open by rememberUpdatedState(onOpen)
+    val like by rememberUpdatedState(onDoubleTap)
+    val shape = (first.width.toFloat() / first.height).coerceIn(0.8f, 1.91f)
+
+    Column(Modifier.padding(top = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        HorizontalPager(pager, Modifier.fillMaxWidth().aspectRatio(shape).clip(RoundedCornerShape(14.dp))) { page ->
+            val bmp by produceState(if (page == 0) first else null, post.id, page) {
+                if (page > 0) value = loadExtraPhoto(post.id, page)
+            }
+            Box(
+                Modifier.fillMaxSize().background(Segment).pointerInput(post.id, page) {
+                    detectTapGestures(onTap = { open(page) }, onDoubleTap = { like() })
+                },
+                contentAlignment = Alignment.Center
+            ) {
+                val ready = bmp
+                if (ready == null) Text("Loading photo...", color = Grey, fontSize = 13.sp)
+                else Image(ready.asImageBitmap(), "Photo ${page + 1}", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            }
+        }
+        if (post.photoCount > 1) Dots(post.photoCount, pager.currentPage, Modifier.padding(top = 8.dp))
+    }
+}
+
+/** A photo you can pinch to zoom and drag. Double-tap zooms in and out. */
+@Composable
+private fun ZoomPhoto(bmp: Bitmap, onZoom: (Boolean) -> Unit) {
+    var scale by remember { mutableStateOf(1f) }
+    var move by remember { mutableStateOf(Offset.Zero) }
+    val zoomed by rememberUpdatedState(onZoom)
+
+    fun apply(next: Float, by: Offset, width: Float, height: Float) {
+        scale = next.coerceIn(1f, 4f)
+        val x = width * (scale - 1f) / 2f
+        val y = height * (scale - 1f) / 2f
+        move = if (scale == 1f) Offset.Zero else Offset((move.x + by.x).coerceIn(-x, x), (move.y + by.y).coerceIn(-y, y))
+        zoomed(scale > 1f)
+    }
+
+    Image(
+        bmp.asImageBitmap(), "Photo", contentScale = ContentScale.Fit,
+        modifier = Modifier.fillMaxSize()
+            .pointerInput(bmp) {
+                detectTapGestures(onDoubleTap = { apply(if (scale > 1f) 1f else 2.5f, Offset.Zero, size.width.toFloat(), size.height.toFloat()) })
+            }
+            .pointerInput(bmp) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    do {
+                        val event = awaitPointerEvent()
+                        // One finger on an unzoomed photo is left alone, so swiping changes photo.
+                        if (scale > 1f || event.changes.size > 1) {
+                            apply(scale * event.calculateZoom(), event.calculatePan(), size.width.toFloat(), size.height.toFloat())
+                            event.changes.forEach { it.consume() }
+                        }
+                    } while (event.changes.any { it.pressed })
+                }
+            }
+            .graphicsLayer { scaleX = scale; scaleY = scale; translationX = move.x; translationY = move.y }
+    )
+}
+
+@Composable
+private fun PhotoViewer(postId: String, first: Bitmap, count: Int, start: Int, onClose: () -> Unit) {
+    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        val pager = rememberPagerState(initialPage = start, pageCount = { count })
+        var zoomed by remember { mutableStateOf(false) }
+        Box(Modifier.fillMaxSize().background(Black)) {
+            HorizontalPager(pager, Modifier.fillMaxSize(), userScrollEnabled = !zoomed) { page ->
+                val bmp by produceState(if (page == 0) first else null, postId, page) {
+                    if (page > 0) value = loadExtraPhoto(postId, page)
+                }
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    val ready = bmp
+                    if (ready == null) Text("Loading photo...", color = Grey, fontSize = 13.sp)
+                    else ZoomPhoto(ready) { zoomed = it }
+                }
+            }
+            Box(Modifier.align(Alignment.TopStart).statusBarsPadding().padding(16.dp)) { LinkButton("Close", Yellow, onClose) }
+            if (count > 1) Dots(count, pager.currentPage, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(24.dp))
+        }
+    }
+}
+
+/** Every photo on a post, for the admin screen to check a report. */
+@Composable
+internal fun PostPhotosDialog(postId: String, onClose: () -> Unit) {
+    var found by remember { mutableStateOf<Pair<Bitmap, Int>?>(null) }
+    LaunchedEffect(postId) {
+        val doc = runCatching { withTimeout(20_000) { postRef(postId).get().await() } }.getOrNull()
+        val first = decodePhoto(doc?.getString("photo").orEmpty())
+        if (first == null) onClose()
+        else found = first to (doc?.getLong("count") ?: 1L).toInt().coerceIn(1, MAX_PHOTOS)
+    }
+    found?.let { (first, count) -> PhotoViewer(postId, first, count, 0, onClose) }
+}
+
+@Composable
 private fun Segmented(labels: List<String>, selected: Int, onSelect: (Int) -> Unit) {
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Segment).padding(3.dp)) {
         labels.forEachIndexed { i, label ->
@@ -388,7 +533,8 @@ fun SocialScreen(me: Me, onBack: () -> Unit) {
     var note by remember { mutableStateOf("") }
     var composing by remember { mutableStateOf(false) }
     var draft by remember { mutableStateOf("") }
-    var photo by remember { mutableStateOf<ByteArray?>(null) }
+    var photos by remember { mutableStateOf(listOf<ByteArray>()) }
+    var viewing by remember { mutableStateOf<Pair<Post, Int>?>(null) }
     var posting by remember { mutableStateOf(false) }
     var menuFor by remember { mutableStateOf("") }
     var commentsFor by remember { mutableStateOf<Post?>(null) }
@@ -409,39 +555,61 @@ fun SocialScreen(me: Me, onBack: () -> Unit) {
         onDispose { sub.remove() }
     }
 
-    val pickPhoto = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
-        if (uri != null) scope.launch {
-            val small = runCatching {
-                val raw = readBytes(context, uri)
-                withContext(Dispatchers.Default) { raw?.let { shrinkPostPhoto(it) } }
-            }.getOrNull()
-            if (small == null) note = "Could not use that photo." else photo = small
+    val pickPhotos = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris: List<Uri> ->
+        if (uris.isNotEmpty()) scope.launch {
+            val room = MAX_PHOTOS - photos.size
+            val added = uris.take(room).mapNotNull { uri ->
+                runCatching {
+                    val raw = readBytes(context, uri)
+                    withContext(Dispatchers.Default) { raw?.let { shrinkPostPhoto(it) } }
+                }.getOrNull()
+            }
+            photos = (photos + added).take(MAX_PHOTOS)
+            note = when {
+                uris.size > room -> "A post can have up to $MAX_PHOTOS photos."
+                added.size < uris.size -> "Some photos could not be used."
+                else -> ""
+            }
         }
     }
 
-    LaunchedEffect(refresh, limit) {
-        loading = true
+    LaunchedEffect(refresh) {
         try {
             following = withTimeout(20_000) { db().collection("follows").whereEqualTo("follower", me.uid).get().await() }
                 .documents.mapNotNull { it.getString("followed") }.toSet()
             blocked = withTimeout(20_000) { db().collection("users").document(me.uid).collection("blocked").get().await() }
                 .documents.map { it.id }.toSet()
-            posts = loadPosts(limit)
-            note = ""
         } catch (e: Exception) {
-            note = "Could not load posts. ${e.localizedMessage}"
+            note = "Could not load your follows. ${e.localizedMessage}"
         }
+    }
+
+    // The feed listens for changes, so likes and new posts show without refreshing.
+    var docs by remember { mutableStateOf<List<DocumentSnapshot>?>(null) }
+    val decoded = remember { ConcurrentHashMap<String, Bitmap>() }
+    DisposableEffect(refresh, limit) {
+        loading = true
+        val sub = db().collection("posts").orderBy("at", Query.Direction.DESCENDING).limit(limit.toLong())
+            .addSnapshotListener { snap, e ->
+                if (snap != null) docs = snap.documents
+                else if (e != null) { note = "Could not load posts. ${e.localizedMessage}"; loading = false }
+            }
+        onDispose { sub.remove() }
+    }
+    LaunchedEffect(docs) {
+        val latest = docs ?: return@LaunchedEffect
+        posts = withContext(Dispatchers.Default) { toPosts(latest, decoded) }
         loading = false
     }
 
     fun send() {
         val text = draft.trim()
-        if (posting || (text.isEmpty() && photo == null)) return
+        if (posting || (text.isEmpty() && photos.isEmpty())) return
         posting = true
         scope.launch {
             try {
-                publish(me, text, photo)
-                draft = ""; photo = null; composing = false; refresh++
+                publish(me, text, photos)
+                draft = ""; photos = emptyList(); composing = false
             } catch (e: Exception) {
                 note = "Could not post. ${e.localizedMessage}"
             }
@@ -482,20 +650,13 @@ fun SocialScreen(me: Me, onBack: () -> Unit) {
 
     fun toggleLike(post: Post) {
         val liked = me.uid in post.likedBy
-        fun show(on: Boolean) {
-            posts = posts.map {
-                if (it.id != post.id) it
-                else it.copy(likedBy = if (on) (it.likedBy + me.uid).distinct() else it.likedBy - me.uid)
-            }
-        }
-        show(!liked) // Changes at once, and goes back if it fails.
         scope.launch {
             try {
+                // The feed listener shows the change at once, and undoes it if it is refused.
                 val change = if (liked) FieldValue.arrayRemove(me.uid) else FieldValue.arrayUnion(me.uid)
                 withTimeout(20_000) { postRef(post.id).update("likedBy", change).await() }
                 if (!liked) tell(me, post.owner, "like", "like_${post.id}_${me.uid}")
             } catch (e: Exception) {
-                show(liked)
                 note = "Could not like. ${e.localizedMessage}"
             }
         }
@@ -551,8 +712,11 @@ fun SocialScreen(me: Me, onBack: () -> Unit) {
         seenPrefs.edit().putLong("activitySeen", seenAt).apply()
     }
 
+    viewing?.let { (post, page) ->
+        post.photo?.let { first -> PhotoViewer(post.id, first, post.photoCount, page) { viewing = null } }
+    }
     commentsFor?.let { post ->
-        CommentsSheet(me, post, blocked, onCount = { n -> posts = posts.map { if (it.id == post.id) it.copy(comments = n) else it } }) { commentsFor = null }
+        CommentsSheet(me, post, blocked) { commentsFor = null }
     }
     sharing?.let { post ->
         ShareSheet(me, post, blocked, onDone = { note = it; sharing = null }) { sharing = null }
@@ -596,17 +760,24 @@ fun SocialScreen(me: Me, onBack: () -> Unit) {
                         modifier = Modifier.fillMaxWidth().heightIn(min = 90.dp).clip(RoundedCornerShape(14.dp)).background(Card).padding(14.dp),
                         decorationBox = { input -> if (draft.isEmpty()) Text("What's new?", color = Grey, fontSize = 16.sp); input() }
                     )
-                    photo?.let { bytes ->
-                        val preview = remember(bytes) { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }
-                        Image(preview.asImageBitmap(), "Photo", contentScale = ContentScale.Crop, modifier = Modifier.padding(top = 8.dp).fillMaxWidth().height(180.dp).clip(RoundedCornerShape(14.dp)))
+                    if (photos.isNotEmpty()) Row(
+                        Modifier.padding(top = 8.dp).horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        photos.forEachIndexed { i, bytes ->
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                val preview = remember(bytes) { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }
+                                Image(preview.asImageBitmap(), "Photo ${i + 1}", contentScale = ContentScale.Crop, modifier = Modifier.size(110.dp).clip(RoundedCornerShape(14.dp)))
+                                LinkButton("Remove", Red) { photos = photos.filterIndexed { n, _ -> n != i } }
+                            }
+                        }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                        LinkButton(if (photo == null) "Add photo" else "Change photo") { AppLock.expectReturn(); pickPhoto.launch("image/*") }
-                        if (photo != null) LinkButton("Remove", Red) { photo = null }
+                    if (photos.size < MAX_PHOTOS) LinkButton(if (photos.isEmpty()) "Add photos" else "Add more (${photos.size}/$MAX_PHOTOS)") {
+                        AppLock.expectReturn(); pickPhotos.launch("image/*")
                     }
                     Text("Public: everyone on Ambra can see this. Posts are not end-to-end encrypted.", color = Grey, fontSize = 12.sp)
                     Spacer(Modifier.height(8.dp))
-                    PrimaryButton(if (posting) "Posting..." else "Post", !posting && (draft.isNotBlank() || photo != null)) { send() }
+                    PrimaryButton(if (posting) "Posting..." else "Post", !posting && (draft.isNotBlank() || photos.isNotEmpty())) { send() }
                 }
             }
             if (shown.isEmpty()) item(key = "empty") {
@@ -646,13 +817,11 @@ fun SocialScreen(me: Me, onBack: () -> Unit) {
                         }
                     }
                     if (post.text.isNotEmpty()) Text(post.text, color = Color.White, fontSize = 15.sp, modifier = Modifier.padding(top = 8.dp))
-                    post.photo?.let { bmp ->
-                        Image(bmp.asImageBitmap(), "Photo", contentScale = ContentScale.FillWidth, modifier = Modifier.padding(top = 10.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp)))
-                    }
+                    PostPhotos(post, onOpen = { viewing = post to it }) { if (me.uid !in post.likedBy) toggleLike(post) }
                     Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                         val liked = me.uid in post.likedBy
                         LinkButton((if (liked) "\u2665 " else "\u2661 ") + post.likedBy.size, if (liked) Yellow else Grey) { toggleLike(post) }
-                        LinkButton("Comments ${post.comments}", Grey) { commentsFor = post }
+                        LinkButton("Comments ${commentCount(post.id, blocked)}", Grey) { commentsFor = post }
                         LinkButton("Share to chat", Grey) { sharing = post }
                     }
                 }
