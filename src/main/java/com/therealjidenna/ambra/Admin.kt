@@ -255,13 +255,18 @@ fun AdminScreen(me: Me, onBack: () -> Unit) {
 
     var postPreview by remember { mutableStateOf(mapOf<String, String>()) }
 
+    var photoPosts by remember { mutableStateOf(setOf<String>()) }
+    var viewingPhotos by remember { mutableStateOf("") }
+    if (viewingPhotos.isNotEmpty()) PostPhotosDialog(viewingPhotos) { viewingPhotos = "" }
+
     fun viewPost(postId: String) {
         scope.launch {
             try {
                 val doc = withTimeout(20_000) { db().collection("posts").document(postId).get().await() }
                 val line = if (!doc.exists()) "This post was already removed."
                 else doc.getString("text").orEmpty().ifBlank { "(photo only)" } +
-                    if (doc.getString("photo").isNullOrEmpty()) "" else "\nHas a photo. Check it in Social, Discover."
+                    if (doc.getString("photo").isNullOrEmpty()) "" else "\nPhotos: ${doc.getLong("count") ?: 1}"
+                if (!doc.getString("photo").isNullOrEmpty()) photoPosts = photoPosts + postId
                 postPreview = postPreview + (postId to line)
             } catch (e: Exception) {
                 note = "Could not open the post. ${e.localizedMessage}"
@@ -273,9 +278,7 @@ fun AdminScreen(me: Me, onBack: () -> Unit) {
         scope.launch {
             try {
                 withTimeout(30_000) {
-                    val post = db().collection("posts").document(postId)
-                    post.collection("comments").get().await().documents.forEach { it.reference.delete().await() }
-                    post.delete().await()
+                    deletePost(postId)
                 }
                 dismiss(reportId)
             } catch (e: Exception) {
@@ -385,6 +388,7 @@ fun AdminScreen(me: Me, onBack: () -> Unit) {
                             postPreview[r.postId]?.let { Text(it, color = Color.White, fontSize = 14.sp) }
                             Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
                                 LinkButton("View post", Yellow) { viewPost(r.postId) }
+                                if (r.postId in photoPosts) LinkButton("View photos", Yellow) { viewingPhotos = r.postId }
                                 LinkButton("Remove post", Red) { removePost(r.postId, r.id) }
                             }
                         }
