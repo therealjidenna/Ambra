@@ -342,46 +342,58 @@ object LocalStore {
         }
     }
 
-    @Synchronized
     fun save(context: Context, uid: String, chatId: String, message: StoredMessage) {
-        if (message.expiresAtMillis in 1..System.currentTimeMillis()) return
-        val dir = chatDir(context, uid, chatId)
-        val bodyFile = File(dir, "${message.id}.bin")
-        val index = indexFile(context, uid, chatId)
-        val existing = if (index.exists()) {
-            runCatching { JSONArray(index.readText()) }.getOrDefault(JSONArray())
-        } else {
-            JSONArray()
-        }
-        val nextArray = JSONArray()
-        for (i in 0 until existing.length()) {
-            val item = existing.getJSONObject(i)
-            if (item.optString("id") != message.id) {
-                nextArray.put(item)
+        saveAll(context, uid, chatId, listOf(message))
+    }
+
+    /**
+     * Saves many messages and writes the list of them once, which is much faster than one by one.
+     * Returns false if they could not be saved, so the server copy must be kept.
+     */
+    @Synchronized
+    fun saveAll(context: Context, uid: String, chatId: String, messages: List<StoredMessage>): Boolean = runCatching {
+        val now = System.currentTimeMillis()
+        val live = messages.filter { it.expiresAtMillis !in 1..now }
+        if (live.isNotEmpty()) {
+            val dir = chatDir(context, uid, chatId)
+            val index = indexFile(context, uid, chatId)
+            val existing = if (index.exists()) {
+                runCatching { JSONArray(index.readText()) }.getOrDefault(JSONArray())
+            } else {
+                JSONArray()
+            }
+            val ids = live.map { it.id }.toSet()
+            val nextArray = JSONArray()
+            for (i in 0 until existing.length()) {
+                val item = existing.getJSONObject(i)
+                if (item.optString("id") !in ids) nextArray.put(item)
+            }
+            val master = masterKey(context, uid)
+            for (message in live) {
+                val sealed = aesEncrypt(master, message.data)
+                File(dir, "${message.id}.bin").writeBytes(sealed.second)
+                nextArray.put(JSONObject().apply {
+                    put("id", message.id)
+                    put("from", message.from)
+                    put("at", message.atMillis)
+                    put("kind", message.kind)
+                    put("v", 2)
+                    put("iv", sealed.first)
+                    put("exp", message.expiresAtMillis)
+                    put("reply", message.replyTo)
+                })
+            }
+            // Written to a spare file first, so a crash cannot leave half a list.
+            val spare = File(dir, "messages.tmp")
+            spare.writeText(nextArray.toString())
+            if (!spare.renameTo(index)) error("Could not save messages")
+
+            val key = memoryKey(uid, chatId)
+            memory[key]?.let { current ->
+                memory[key] = (current.filter { it.id !in ids } + live).sortedBy { it.atMillis }
             }
         }
-
-        val sealed = aesEncrypt(masterKey(context, uid), message.data)
-        bodyFile.writeBytes(sealed.second)
-
-        val entry = JSONObject().apply {
-            put("id", message.id)
-            put("from", message.from)
-            put("at", message.atMillis)
-            put("kind", message.kind)
-            put("v", 2)
-            put("iv", sealed.first)
-            put("exp", message.expiresAtMillis)
-            put("reply", message.replyTo)
-        }
-        nextArray.put(entry)
-        runCatching { index.writeText(nextArray.toString()) }
-
-        val key = memoryKey(uid, chatId)
-        memory[key]?.let { current ->
-            memory[key] = (current.filter { it.id != message.id } + message).sortedBy { it.atMillis }
-        }
-    }
+    }.isSuccess
 
     @Synchronized
     fun remove(context: Context, uid: String, chatId: String, messageId: String) {
