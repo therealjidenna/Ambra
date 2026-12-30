@@ -270,11 +270,13 @@ private class Message(
     val kind: String,
     val text: String,
     val mediaBytes: ByteArray?,
-    val photo: Bitmap?,
     val edited: Boolean = false,
     val reactions: Map<String, String> = emptyMap(),
     val expiresAtMillis: Long = 0L
-)
+) {
+    // Decoded the first time it is needed, so a long chat does not open every photo at once.
+    val photo: Bitmap? by lazy { if (kind == "photo") mediaBytes?.let { picture(it, 2) } else null }
+}
 
 private fun tickState(chat: Convo, me: String, at: Long, receipts: Boolean): Int {
     if (at <= 0L) return 0
@@ -326,8 +328,8 @@ private fun richMessage(
     id: String, from: String, kind: String, data: ByteArray, expMillis: Long,
     edited: Boolean = false, reactions: Map<String, String> = emptyMap()
 ): Message =
-    if (kind == "document") Message(id, from, "document", docLabel(data), data, null, edited, reactions, expMillis)
-    else Message(id, from, "poll", String(data, Charsets.UTF_8), null, null, edited, reactions, expMillis)
+    if (kind == "document") Message(id, from, "document", docLabel(data), data, edited, reactions, expMillis)
+    else Message(id, from, "poll", String(data, Charsets.UTF_8), null, edited, reactions, expMillis)
 
 private fun isStickerText(text: String): Boolean =
     text.isNotBlank() && text.length <= 8 && text.none { it.isLetterOrDigit() || it.isWhitespace() }
@@ -1149,13 +1151,13 @@ fun ChatScreen(
             LocalStore.save(context, me.uid, chat.id, StoredMessage(msgRef.id, me.uid, nowMillis, kind, payloadBytes, expMillis, replyId))
             atMap[msgRef.id] = nowMillis
             val built = when (kind) {
-                "photo" -> Message(msgRef.id, me.uid, "photo", if (picture(payloadBytes, 2) == null) "Photo could not open." else "", payloadBytes, picture(payloadBytes, 2), expiresAtMillis = expMillis)
-                "audio" -> Message(msgRef.id, me.uid, "audio", "Voice note", payloadBytes, null, expiresAtMillis = expMillis)
-                "video" -> Message(msgRef.id, me.uid, "video", "Video", payloadBytes, null, expiresAtMillis = expMillis)
-                "capsule" -> Message(msgRef.id, me.uid, "capsule", "", payloadBytes, null)
-                "location" -> Message(msgRef.id, me.uid, "location", String(payloadBytes, Charsets.UTF_8), null, null, expiresAtMillis = expMillis)
+                "photo" -> Message(msgRef.id, me.uid, "photo", "", payloadBytes, expiresAtMillis = expMillis)
+                "audio" -> Message(msgRef.id, me.uid, "audio", "Voice note", payloadBytes, expiresAtMillis = expMillis)
+                "video" -> Message(msgRef.id, me.uid, "video", "Video", payloadBytes, expiresAtMillis = expMillis)
+                "capsule" -> Message(msgRef.id, me.uid, "capsule", "", payloadBytes)
+                "location" -> Message(msgRef.id, me.uid, "location", String(payloadBytes, Charsets.UTF_8), null, expiresAtMillis = expMillis)
                 "document", "poll" -> richMessage(msgRef.id, me.uid, kind, payloadBytes, expMillis)
-                else -> Message(msgRef.id, me.uid, "text", String(payloadBytes, Charsets.UTF_8), null, null, expiresAtMillis = expMillis)
+                else -> Message(msgRef.id, me.uid, "text", String(payloadBytes, Charsets.UTF_8), null, expiresAtMillis = expMillis)
             }
             localMessages = (localMessages + built).distinctBy { it.id }
         }
@@ -1483,13 +1485,13 @@ fun ChatScreen(
                 }
                 atMap[stored.id] = stored.atMillis
                 when (stored.kind) {
-                    "photo" -> { val pic = picture(stored.data, 2); Message(stored.id, stored.from, "photo", if (pic == null) "Photo could not open." else "", stored.data, pic, expiresAtMillis = stored.expiresAtMillis) }
-                    "audio" -> Message(stored.id, stored.from, "audio", "Voice note", stored.data, null, expiresAtMillis = stored.expiresAtMillis)
-                    "video" -> Message(stored.id, stored.from, "video", "Video", stored.data, null, expiresAtMillis = stored.expiresAtMillis)
-                    "capsule" -> Message(stored.id, stored.from, "capsule", "", stored.data, null)
-                    "location" -> Message(stored.id, stored.from, "location", String(stored.data, Charsets.UTF_8), null, null, expiresAtMillis = stored.expiresAtMillis)
+                    "photo" -> Message(stored.id, stored.from, "photo", "", stored.data, expiresAtMillis = stored.expiresAtMillis)
+                    "audio" -> Message(stored.id, stored.from, "audio", "Voice note", stored.data, expiresAtMillis = stored.expiresAtMillis)
+                    "video" -> Message(stored.id, stored.from, "video", "Video", stored.data, expiresAtMillis = stored.expiresAtMillis)
+                    "capsule" -> Message(stored.id, stored.from, "capsule", "", stored.data)
+                    "location" -> Message(stored.id, stored.from, "location", String(stored.data, Charsets.UTF_8), null, expiresAtMillis = stored.expiresAtMillis)
                     "document", "poll" -> richMessage(stored.id, stored.from, stored.kind, stored.data, stored.expiresAtMillis)
-                    else -> Message(stored.id, stored.from, "text", String(stored.data, Charsets.UTF_8), null, null, expiresAtMillis = stored.expiresAtMillis)
+                    else -> Message(stored.id, stored.from, "text", String(stored.data, Charsets.UTF_8), null, expiresAtMillis = stored.expiresAtMillis)
                 }
             }
         }
@@ -1546,12 +1548,15 @@ fun ChatScreen(
         val now = System.currentTimeMillis()
         val presentIds = documents.map { it.id }.toSet()
         suspend fun decodeDocs(list: List<DocumentSnapshot>): List<Message> = withContext(Dispatchers.Default) {
-            list.mapNotNull { doc ->
+            // Phone storage: collected here, saved in one go, and only then cleared from the server.
+            val toStore = mutableListOf<StoredMessage>()
+            val toClear = mutableListOf<Pair<DocumentSnapshot, Pair<String, Message>>>()
+            val result = list.mapNotNull { doc ->
                 val expMillis = doc.getLong("expiresAtMillis") ?: 0L
                 if (expMillis in 1..now) {
                     cache.remove(doc.id)
                     LocalStore.remove(context, me.uid, chat.id, doc.id)
-                    runCatching { doc.reference.delete().await() }
+                    doc.reference.delete() // Not waited for: Firestore sends it when it can.
                     return@mapNotNull null
                 }
                 val from = doc.getString("from").orEmpty()
@@ -1575,7 +1580,7 @@ fun ChatScreen(
                     val openedBy = (doc.get("openedBy") as? List<*>).orEmpty()
                     val opened = if (from == me.uid) openedBy.isNotEmpty() else me.uid in openedBy
                     atMap[doc.id] = if (doc.metadata.hasPendingWrites()) 0L else (doc.getTimestamp("at")?.toDate()?.time ?: 0L)
-                    return@mapNotNull Message(doc.id, from, kind, viewOnceLabel(kind, from == me.uid, opened), null, null, false, textMap(doc.get("reactions")), expMillis)
+                    return@mapNotNull Message(doc.id, from, kind, viewOnceLabel(kind, from == me.uid, opened), null, false, textMap(doc.get("reactions")), expMillis)
                 }
                 val myKey = keys[me.uid]
                 if (iv.isEmpty() || bodyText.isEmpty() || myKey.isNullOrEmpty()) {
@@ -1592,46 +1597,36 @@ fun ChatScreen(
                 val plain = Crypto.decrypt(me.uid, iv, body, myKey)
                 val atMillis = doc.getTimestamp("at")?.toDate()?.time ?: now
                 val msg = if (plain == null) {
-                    Message(doc.id, from, "text", "Can't read this message on this phone.", null, null, edited, reactions, expMillis)
+                    Message(doc.id, from, "text", "Can't read this message on this phone.", null, edited, reactions, expMillis)
                 } else when (kind) {
-                    "photo" -> {
-                        if (storageMode == StorageMode.PHONE) LocalStore.save(context, me.uid, chat.id, StoredMessage(doc.id, from, atMillis, "photo", plain, expMillis, replyId))
-                        val pic = picture(plain, 2)
-                        Message(doc.id, from, "photo", if (pic == null) "Photo could not open." else "", plain, pic, edited, reactions, expMillis)
-                    }
-                    "audio" -> {
-                        if (storageMode == StorageMode.PHONE) LocalStore.save(context, me.uid, chat.id, StoredMessage(doc.id, from, atMillis, "audio", plain, expMillis, replyId))
-                        Message(doc.id, from, "audio", "Voice note", plain, null, edited, reactions, expMillis)
-                    }
-                    "video" -> {
-                        if (storageMode == StorageMode.PHONE) LocalStore.save(context, me.uid, chat.id, StoredMessage(doc.id, from, atMillis, "video", plain, expMillis, replyId))
-                        Message(doc.id, from, "video", "Video", plain, null, edited, reactions, expMillis)
-                    }
-                    "capsule" -> {
-                        if (storageMode == StorageMode.PHONE) LocalStore.save(context, me.uid, chat.id, StoredMessage(doc.id, from, atMillis, "capsule", plain, expMillis, replyId))
-                        Message(doc.id, from, "capsule", "", plain, null, edited, reactions, expMillis)
-                    }
-                    "location" -> {
-                        if (storageMode == StorageMode.PHONE) LocalStore.save(context, me.uid, chat.id, StoredMessage(doc.id, from, atMillis, "location", plain, expMillis, replyId))
-                        Message(doc.id, from, "location", String(plain, Charsets.UTF_8), null, null, edited, reactions, expMillis)
-                    }
-                    "document", "poll" -> {
-                        if (storageMode == StorageMode.PHONE) LocalStore.save(context, me.uid, chat.id, StoredMessage(doc.id, from, atMillis, kind, plain, expMillis, replyId))
-                        richMessage(doc.id, from, kind, plain, expMillis, edited, reactions)
-                    }
-                    else -> {
-                        if (storageMode == StorageMode.PHONE) LocalStore.save(context, me.uid, chat.id, StoredMessage(doc.id, from, atMillis, "text", plain, expMillis, replyId))
-                        Message(doc.id, from, "text", String(plain, Charsets.UTF_8), null, null, edited, reactions, expMillis)
-                    }
+                    "photo" -> Message(doc.id, from, "photo", "", plain, edited, reactions, expMillis)
+                    "audio" -> Message(doc.id, from, "audio", "Voice note", plain, edited, reactions, expMillis)
+                    "video" -> Message(doc.id, from, "video", "Video", plain, edited, reactions, expMillis)
+                    "capsule" -> Message(doc.id, from, "capsule", "", plain, edited, reactions, expMillis)
+                    "location" -> Message(doc.id, from, "location", String(plain, Charsets.UTF_8), null, edited, reactions, expMillis)
+                    "document", "poll" -> richMessage(doc.id, from, kind, plain, expMillis, edited, reactions)
+                    else -> Message(doc.id, from, "text", String(plain, Charsets.UTF_8), null, edited, reactions, expMillis)
                 }
-                cache[doc.id] = fingerprint to msg
                 if (storageMode == StorageMode.PHONE && plain != null) {
-                    val remainingKeys = keys.keys - me.uid
-                    if (remainingKeys.isEmpty()) runCatching { doc.reference.delete().await() }
-                    else runCatching { doc.reference.update("keys.${me.uid}", FieldValue.delete()).await() }
+                    val storedKind = if (kind in setOf("photo", "audio", "video", "capsule", "location", "document", "poll")) kind else "text"
+                    toStore.add(StoredMessage(doc.id, from, atMillis, storedKind, plain, expMillis, replyId))
+                    toClear.add(doc to (fingerprint to msg))
+                } else {
+                    cache[doc.id] = fingerprint to msg
                 }
                 msg
             }
+            if (toStore.isNotEmpty() && LocalStore.saveAll(context, me.uid, chat.id, toStore)) {
+                toClear.forEach { (doc, entry) ->
+                    cache[doc.id] = entry
+                    val remainingKeys = textMap(doc.get("keys")).keys - me.uid
+                    if (remainingKeys.isEmpty()) doc.reference.delete()
+                    else doc.reference.update("keys.${me.uid}", FieldValue.delete())
+                }
+            }
+            // The newest photos are opened here, off the screen thread, so they show without a stutter.
+            result.takeLast(12).forEach { it.photo }
+            result
         }
         fun show(decoded: List<Message>) {
             if (storageMode == StorageMode.PHONE && decoded.isNotEmpty()) {
@@ -1759,7 +1754,7 @@ fun ChatScreen(
                     }
                     if (storageMode == StorageMode.PHONE) {
                         LocalStore.save(context, me.uid, chat.id, StoredMessage(targetEdit.id, me.uid, atMap[targetEdit.id] ?: System.currentTimeMillis(), "text", plainBytes, targetEdit.expiresAtMillis, quoteMap[targetEdit.id]?.messageId.orEmpty()))
-                        localMessages = localMessages.map { if (it.id == targetEdit.id) Message(it.id, it.from, "text", text, null, null, true, it.reactions, it.expiresAtMillis) else it }
+                        localMessages = localMessages.map { if (it.id == targetEdit.id) Message(it.id, it.from, "text", text, null, true, it.reactions, it.expiresAtMillis) else it }
                     }
                     editingMsg = null; draft = ""; lastTypingPing = 0L; setTyping(chat.id, me.uid, false)
                 } else {
@@ -1800,7 +1795,7 @@ fun ChatScreen(
         selectedMsg = null
         val currentEmoji = msg.reactions[me.uid]
         val nextReactions = if (currentEmoji == emoji) msg.reactions - me.uid else msg.reactions + (me.uid to emoji)
-        messages = messages.map { if (it.id == msg.id) Message(it.id, it.from, it.kind, it.text, it.mediaBytes, it.photo, it.edited, nextReactions, it.expiresAtMillis) else it }
+        messages = messages.map { if (it.id == msg.id) Message(it.id, it.from, it.kind, it.text, it.mediaBytes, it.edited, nextReactions, it.expiresAtMillis) else it }
         scope.launch {
             runCatching {
                 val fv: Any = if (currentEmoji == emoji) FieldValue.delete() else emoji
@@ -2038,7 +2033,7 @@ fun ChatScreen(
     fun SharedContent(tab: String) {
         when (tab) {
             "Media" -> {
-                val photos = messages.filter { it.photo != null }
+                val photos = messages.filter { it.kind == "photo" }
                 val videos = messages.filter { it.kind == "video" }
                 if (photos.isEmpty() && videos.isEmpty()) Text("No photos or videos in this chat yet.", color = Grey, fontSize = 14.sp)
                 photos.chunked(4).forEach { rowItems ->
@@ -2524,7 +2519,7 @@ fun ChatScreen(
                                         } },
                                         onLongClick = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); selectedMsg = msg }
                                     )
-                                    .padding(if (msg.photo != null) 6.dp else 12.dp)
+                                    .padding(if (msg.kind == "photo") 6.dp else 12.dp)
                             ) {
                                 Column {
                                     val quotedRef = quoteMap[msg.id]
@@ -2580,6 +2575,7 @@ fun ChatScreen(
                                         }
                                         Spacer(Modifier.height(6.dp))
                                     }
+                                    if (msg.kind == "photo" && msg.photo == null) Text("Photo could not open.", color = Grey, fontSize = 14.sp)
                                     msg.photo?.let { bmp ->
                                         Image(bitmap = bmp.asImageBitmap(), contentDescription = "Photo", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp).clip(RoundedCornerShape(14.dp)))
                                     }
@@ -2614,7 +2610,7 @@ fun ChatScreen(
                                         Text("$totalVotes vote" + if (totalVotes == 1) "" else "s", color = Grey, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
                                     } else if (msg.text.isNotEmpty()) {
                                         val big = msg.kind == "text" && isStickerText(msg.text)
-                                        Text(msg.text, color = Color.White, fontSize = if (big) 44.sp else 16.sp, modifier = if (msg.photo != null) Modifier.padding(top = 6.dp, start = 6.dp, end = 6.dp) else Modifier)
+                                        Text(msg.text, color = Color.White, fontSize = if (big) 44.sp else 16.sp, modifier = if (msg.kind == "photo") Modifier.padding(top = 6.dp, start = 6.dp, end = 6.dp) else Modifier)
                                     }
                                     if (waitingItems.any { it.chatId == chat.id && it.messageId == msg.id }) Text("\u23F3 Needs reply", color = Yellow, fontSize = 11.sp)
                                     if (msg.id in starredIds) Text("★", color = Yellow, fontSize = 11.sp)
