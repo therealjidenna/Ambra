@@ -66,7 +66,8 @@ private data class ReportRow(
     val reported: String,
     val username: String,
     val reason: String,
-    val at: Long
+    val at: Long,
+    val postId: String = ""
 )
 
 private data class BannedRow(val uid: String, val username: String, val reason: String)
@@ -183,7 +184,8 @@ fun AdminScreen(me: Me, onBack: () -> Unit) {
                     d.getString("reported").orEmpty(),
                     d.getString("reportedUsername").orEmpty(),
                     d.getString("reason").orEmpty(),
-                    d.getTimestamp("createdAt")?.toDate()?.time ?: 0L
+                    d.getTimestamp("createdAt")?.toDate()?.time ?: 0L,
+                    d.getString("chatId").orEmpty().let { if (it.startsWith("post:")) it.removePrefix("post:") else "" }
                 )
             }
             val bannedDocs = withTimeout(20_000) { db().collection("banned").get().await() }
@@ -245,6 +247,33 @@ fun AdminScreen(me: Me, onBack: () -> Unit) {
                 refresh++
             } catch (e: Exception) {
                 note = "Could not dismiss. ${e.localizedMessage}"
+            }
+        }
+    }
+
+    var postPreview by remember { mutableStateOf(mapOf<String, String>()) }
+
+    fun viewPost(postId: String) {
+        scope.launch {
+            try {
+                val doc = withTimeout(20_000) { db().collection("posts").document(postId).get().await() }
+                val line = if (!doc.exists()) "This post was already removed."
+                else doc.getString("text").orEmpty().ifBlank { "(photo only)" } +
+                    if (doc.getString("photo").isNullOrEmpty()) "" else "\nHas a photo. Check it in Social, Discover."
+                postPreview = postPreview + (postId to line)
+            } catch (e: Exception) {
+                note = "Could not open the post. ${e.localizedMessage}"
+            }
+        }
+    }
+
+    fun removePost(postId: String, reportId: String) {
+        scope.launch {
+            try {
+                withTimeout(20_000) { db().collection("posts").document(postId).delete().await() }
+                dismiss(reportId)
+            } catch (e: Exception) {
+                note = "Could not remove the post. ${e.localizedMessage}"
             }
         }
     }
@@ -332,6 +361,13 @@ fun AdminScreen(me: Me, onBack: () -> Unit) {
                             fontWeight = FontWeight.SemiBold
                         )
                         Text("${r.reason}  •  ${timeLabel(r.at)}", color = Grey, fontSize = 13.sp)
+                        if (r.postId.isNotEmpty()) {
+                            postPreview[r.postId]?.let { Text(it, color = Color.White, fontSize = 14.sp) }
+                            Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                                LinkButton("View post", Yellow) { viewPost(r.postId) }
+                                LinkButton("Remove post", Red) { removePost(r.postId, r.id) }
+                            }
+                        }
                         Spacer(Modifier.height(10.dp))
                         if (confirmId == r.id) {
                             Text("Ban @${r.username}?", color = Color.White, fontSize = 15.sp)
