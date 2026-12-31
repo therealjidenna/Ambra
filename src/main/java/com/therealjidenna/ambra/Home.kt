@@ -588,7 +588,6 @@ fun HomeScreen(auth: FirebaseAuth, user: FirebaseUser, onSignedOut: () -> Unit) 
     var showAccount by remember { mutableStateOf(false) }
     var showBluetooth by remember { mutableStateOf(false) }
     var showUpdates by remember { mutableStateOf(false) }
-    var showSocial by remember { mutableStateOf(false) }
     var showAdmin by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var showStarred by remember { mutableStateOf(false) }
@@ -716,7 +715,6 @@ fun HomeScreen(auth: FirebaseAuth, user: FirebaseUser, onSignedOut: () -> Unit) 
             NewMessageScreen(current, { showNewChat = false }, { showNewChat = false; newGroup = true }, { showNewChat = false; showBroadcast = true }, { showNewChat = false; showBluetooth = true }) { showNewChat = false; openReq = OpenChatRequest(it) }
         }
         newGroup -> { BackHandler { newGroup = false }; NewGroupScreen(current, { newGroup = false }) { newGroup = false; openReq = OpenChatRequest(it) } }
-        showSocial -> { BackHandler { showSocial = false }; SocialScreen(current) { showSocial = false } }
         showUpdates -> { BackHandler { showUpdates = false }; UpdatesScreen(current) { showUpdates = false } }
         showBroadcast -> { BackHandler { showBroadcast = false }; BroadcastScreen(current) { showBroadcast = false } }
         showAdmin -> { BackHandler { showAdmin = false }; AdminScreen(current) { showAdmin = false } }
@@ -727,7 +725,7 @@ fun HomeScreen(auth: FirebaseAuth, user: FirebaseUser, onSignedOut: () -> Unit) 
             BackHandler { showMyProfile = false }
             MyProfileScreen(current, adminUser, { showMyProfile = false }, { showSettings = true }, { showAccount = true }, { showAdmin = true }) { updated -> me = updated; LocalStore.saveMe(context, updated) }
         }
-        else -> ChatListScreen(current, { showSettings = true }, { showMyProfile = true }, { showBluetooth = true }, { showUpdates = true }, { showSocial = true }, { newGroup = true }, { showNewChat = true }, { showBroadcast = true }, { showStarred = true }, { profileChat = it }, onOpenAt = { chat, messageId -> openReq = OpenChatRequest(chat, highlightId = messageId) }) { openReq = OpenChatRequest(it) }
+        else -> ChatListScreen(current, { showSettings = true }, { showMyProfile = true }, { showBluetooth = true }, { showUpdates = true }, { newGroup = true }, { showNewChat = true }, { showBroadcast = true }, { showStarred = true }, { profileChat = it }, onOpenAt = { chat, messageId -> openReq = OpenChatRequest(chat, highlightId = messageId) }) { openReq = OpenChatRequest(it) }
     }
 }
 
@@ -739,7 +737,6 @@ private fun ChatListScreen(
     onMyProfile: () -> Unit,
     onBluetooth: () -> Unit,
     onUpdates: () -> Unit,
-    onSocial: () -> Unit,
     onNewGroup: () -> Unit,
     onNewChat: () -> Unit,
     onBroadcast: () -> Unit,
@@ -1095,7 +1092,7 @@ private fun ChatListScreen(
             DockItem(DockIcon.UPDATES, "Updates", false) { onUpdates() }
             Spacer(Modifier.width(68.dp))
             DockItem(DockIcon.BLUETOOTH, "Beam", false) { onBluetooth() }
-            DockItem(DockIcon.SOCIAL, "Social", false) { onSocial() }
+            Spacer(Modifier.width(62.dp)) // keeps the + button in the middle
         }
         FabMenu(fabActions, Modifier.fillMaxSize(), bottomOffset = 16.dp, centered = true)
         if (searchOpen) SearchScreen(me, chats, previews, avatars, { searchOpen = false }, onOpen)
