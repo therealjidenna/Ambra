@@ -1,5 +1,7 @@
 package com.therealjidenna.ambra
 
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
@@ -1657,9 +1659,17 @@ fun ChatScreen(
     var firstScrollDone by remember { mutableStateOf(false) }
     val animatedIds = remember { HashSet<String>() }
     var highlightScrolled by remember { mutableStateOf(false) }
+    // The newest message the last time the chat was at the bottom. Anything after it is unread on screen.
+    var seenLastId by remember(start.id) { mutableStateOf<String?>(null) }
+    var previousLastId by remember(start.id) { mutableStateOf<String?>(null) }
     // Scroll down only when the newest message changes, not when older ones are added.
     LaunchedEffect(messages.lastOrNull()?.id, initialHighlightId) {
         if (messages.isEmpty()) return@LaunchedEffect
+        val last = messages.last()
+        // Were we at the bottom before this message arrived?
+        val wasAtBottom = !listState.canScrollForward ||
+            listState.layoutInfo.visibleItemsInfo.any { it.key == previousLastId }
+        previousLastId = last.id
         val highlightIdx = if (initialHighlightId.isNotEmpty() && !highlightScrolled) messages.indexOfFirst { it.id == initialHighlightId } else -1
         if (highlightIdx >= 0) {
             highlightScrolled = true
@@ -1668,7 +1678,8 @@ fun ChatScreen(
         } else if (!firstScrollDone) {
             listState.scrollToItem(messages.size)
             firstScrollDone = true
-        } else {
+        } else if (wasAtBottom || last.from == me.uid) {
+            // Someone reading older messages is left where they are.
             listState.animateScrollToItem(messages.size)
         }
     }
@@ -2415,240 +2426,266 @@ fun ChatScreen(
             if (searchQuery.isNotBlank()) Text("${shownMessages.size} found", color = Grey, fontSize = 12.sp, modifier = Modifier.padding(start = 16.dp, top = 4.dp))
         }
 
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.weight(1f).fillMaxWidth().background(WALLPAPERS[wallpaper].second).padding(horizontal = 16.dp)
-                // Stays hidden for the moment it takes to reach the bottom, so there is no jump.
-                .graphicsLayer { alpha = if (firstScrollDone || messages.isEmpty()) 1f else 0f },
-            contentPadding = PaddingValues(vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            item(key = "lock-pill") {
-                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    Text(
-                        "\uD83D\uDD12  END-TO-END ENCRYPTED",
-                        color = Grey,
-                        fontSize = 10.sp,
-                        letterSpacing = 1.sp,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(Card)
-                            .border(1.dp, Hairline, RoundedCornerShape(14.dp))
-                            .padding(horizontal = 12.dp, vertical = 6.dp)
-                    )
-                }
-                if (opening && messages.isEmpty()) {
-                    Box(Modifier.fillMaxWidth().padding(top = 24.dp), contentAlignment = Alignment.Center) {
-                        Text("Opening messages\u2026", color = Grey, fontSize = 13.sp)
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize().background(WALLPAPERS[wallpaper].second).padding(horizontal = 16.dp)
+                    // Stays hidden for the moment it takes to reach the bottom, so there is no jump.
+                    .graphicsLayer { alpha = if (firstScrollDone || messages.isEmpty()) 1f else 0f },
+                contentPadding = PaddingValues(vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                item(key = "lock-pill") {
+                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        Text(
+                            "\uD83D\uDD12  END-TO-END ENCRYPTED",
+                            color = Grey,
+                            fontSize = 10.sp,
+                            letterSpacing = 1.sp,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Card)
+                                .border(1.dp, Hairline, RoundedCornerShape(14.dp))
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                    }
+                    if (opening && messages.isEmpty()) {
+                        Box(Modifier.fillMaxWidth().padding(top = 24.dp), contentAlignment = Alignment.Center) {
+                            Text("Opening messages\u2026", color = Grey, fontSize = 13.sp)
+                        }
+                    }
+                    if (pageSize != ALL_MESSAGES && documents.size >= pageSize) {
+                        Box(Modifier.fillMaxWidth().padding(top = 4.dp), contentAlignment = Alignment.Center) {
+                            LinkButton("Load earlier messages", Yellow) {
+                                scrollAnchorId = messages.firstOrNull()?.id
+                                pageSize += PAGE_SIZE
+                            }
+                        }
                     }
                 }
-                if (pageSize != ALL_MESSAGES && documents.size >= pageSize) {
-                    Box(Modifier.fillMaxWidth().padding(top = 4.dp), contentAlignment = Alignment.Center) {
-                        LinkButton("Load earlier messages", Yellow) {
-                            scrollAnchorId = messages.firstOrNull()?.id
-                            pageSize += PAGE_SIZE
+                items(shownMessages, key = { it.id }) { msg ->
+                    val mine = msg.from == me.uid
+                    val senderName = if (chat.group && !mine) chat.names[msg.from] ?: chat.usernames[msg.from] ?: "Member" else ""
+                    val isHighlighted = highlightedMsgId == msg.id || selectedMsg?.id == msg.id
+                    var entered by remember(msg.id) {
+                        mutableStateOf(!(firstScrollDone && msg.id == messages.lastOrNull()?.id && msg.id !in animatedIds))
+                    }
+                    LaunchedEffect(msg.id) { animatedIds.add(msg.id); entered = true }
+
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = entered,
+                        enter = fadeIn(tween(180)) + slideInVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow)) { it / 3 }
+                    ) {
+                        SwipeToQuoteRow(
+                            enabled = !blocked && memberOfChat,
+                            onSwipeAction = {
+                                val mode = if (mine) QuoteMode.THREAD else QuoteMode.QUOTE
+                                quotingDraft = buildQuoteRef(msg, mode)
+                                selectedMsg = null
+                            }
+                        ) { dragModifier ->
+                            Column(
+                                modifier = dragModifier.fillMaxWidth().animateContentSize(tween(180)),
+                                horizontalAlignment = if (mine) Alignment.End else Alignment.Start
+                            ) {
+                                if (senderName.isNotEmpty()) Text(senderName, color = Grey, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp))
+                                val bubble = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp, bottomEnd = if (mine) 4.dp else 22.dp, bottomStart = if (mine) 22.dp else 4.dp)
+                                Box(
+                                    modifier = Modifier
+                                        .widthIn(max = 284.dp)
+                                        .clip(bubble)
+                                        .background(
+                                            when {
+                                                isHighlighted -> Yellow.copy(alpha = 0.22f)
+                                                mine -> Color(0xFF1A1A1E)
+                                                else -> Card
+                                            }
+                                        )
+                                        .border(
+                                            1.dp,
+                                            when {
+                                                isHighlighted -> Yellow
+                                                mine -> Yellow.copy(alpha = 0.42f)
+                                                else -> Hairline
+                                            },
+                                            bubble
+                                        )
+                                        .combinedClickable(
+                                            onClick = { val bytes = msg.mediaBytes; if (msg.kind == "audio") playAudio(msg) else if (msg.kind == "document") openDocument(msg) else if (msg.kind == "video") {
+                                                val info = VideoInfo.from(msg.mediaBytes)
+                                                if (info != null) {
+                                                    val saved = Videos.file(context, info)
+                                                    if (saved.exists()) { playingVideo = saved } else { Videos.download(context, chat.id, me.uid, info) }
+                                                }
+                                            } else if (msg.kind == "photo" && bytes != null) viewingPhoto = bytes else if (isViewOnce(msg.kind) && !mine) {
+                                                scope.launch {
+                                                    try {
+                                                        val picture = openViewOnce(chat.id, msg.id, me.uid)
+                                                        if (picture == null) status = "This was already opened."
+                                                        else if (msg.kind == "once_audio") { stopPlayback(); playingOnce = picture }
+                                                        else viewingOnce = picture
+                                                    } catch (_: Exception) {
+                                                        status = "Connect to the internet to open this."
+                                                    }
+                                                }
+                                            } },
+                                            onLongClick = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); selectedMsg = msg }
+                                        )
+                                        .padding(if (msg.kind == "photo") 6.dp else 12.dp)
+                                ) {
+                                    Column {
+                                        val quotedRef = quoteMap[msg.id]
+                                        if (quotedRef != null) {
+                                            val isCrossChat = quotedRef.sourceChatId.isNotBlank() && quotedRef.sourceChatId != chat.id
+                                            val quoted = if (!isCrossChat) messages.firstOrNull { it.id == quotedRef.messageId } else null
+                                            val author = quoted?.let(::nameOf) ?: quotedRef.fromName.ifBlank { "Member" }
+                                            val preview = quoted?.let(::snippetOf) ?: quotedRef.snippet.ifBlank { "Post unavailable" }
+                                            val headerLabel = if (isCrossChat && quotedRef.sourceChatTitle.isNotBlank()) {
+                                                "${quotedRef.mode.badge} · $author · ${quotedRef.sourceChatTitle}"
+                                            } else {
+                                                "${quotedRef.mode.badge} · $author"
+                                            }
+                                            Column(
+                                                Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(14.dp))
+                                                    .background(Black.copy(alpha = 0.45f))
+                                                    .border(BorderStroke(1.dp, Hairline), RoundedCornerShape(14.dp))
+                                                    .tap {
+                                                        if (isCrossChat) {
+                                                            jumpToSourceChat(quotedRef.sourceChatId, quotedRef.messageId)
+                                                        } else {
+                                                            val targetIndex = shownMessages.indexOfFirst { it.id == quotedRef.messageId }
+                                                            if (targetIndex >= 0) {
+                                                                highlightedMsgId = quotedRef.messageId
+                                                                scope.launch { listState.animateScrollToItem(targetIndex + 1) }
+                                                            } else if (pageSize != ALL_MESSAGES) {
+                                                                pendingJumpId = quotedRef.messageId
+                                                                pageSize = ALL_MESSAGES
+                                                            }
+                                                        }
+                                                    }
+                                                    .padding(horizontal = 10.dp, vertical = 7.dp)
+                                            ) {
+                                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                                    Box(
+                                                        Modifier
+                                                            .width(3.dp)
+                                                            .height(12.dp)
+                                                            .clip(RoundedCornerShape(2.dp))
+                                                            .background(if (isCrossChat || quotedRef.mode == QuoteMode.QUOTE) Yellow else Grey)
+                                                    )
+                                                    Spacer(Modifier.width(6.dp))
+                                                    Text(headerLabel, color = Yellow, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                }
+                                                Spacer(Modifier.height(3.dp))
+                                                Text(preview, color = Color.White.copy(alpha = 0.85f), fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                                if (isCrossChat && quotedRef.sourceChatTitle.isNotBlank()) {
+                                                    Spacer(Modifier.height(4.dp))
+                                                    Text("↗ Jump to ${quotedRef.sourceChatTitle}", color = Yellow, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                                                }
+                                            }
+                                            Spacer(Modifier.height(6.dp))
+                                        }
+                                        if (msg.kind == "photo" && msg.photo == null) Text("Photo could not open.", color = Grey, fontSize = 14.sp)
+                                        msg.photo?.let { bmp ->
+                                            Image(bitmap = bmp.asImageBitmap(), contentDescription = "Photo", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp).clip(RoundedCornerShape(14.dp)))
+                                        }
+                                        if (msg.kind == "audio") {
+                                            VoiceRow(playingMsgId == msg.id, voiceSpeed, { playAudio(msg) }) { voiceSpeed = if (voiceSpeed == 1f) 1.5f else if (voiceSpeed == 1.5f) 2f else 1f; player?.let { p -> runCatching { if (p.isPlaying) p.playbackParams = p.playbackParams.setSpeed(voiceSpeed) } } }
+                                        } else if (msg.kind == "capsule") {
+                                            val openAt = msg.mediaBytes?.let { String(it, Charsets.UTF_8).toLongOrNull() } ?: 0L
+                                            CapsuleBubble(msg.id, openAt, mine, me.uid, chat.id)
+                                        } else if (msg.kind == "video") {
+                                            VideoBubble(chat.id, me.uid, mine, remember(msg.id) { VideoInfo.from(msg.mediaBytes) })
+                                        } else if (msg.kind == "document" && bigFile(msg.mediaBytes) != null) {
+                                            BigFileBubble(chat.id, me.uid, mine, msg.text, remember(msg.id) { bigFile(msg.mediaBytes)!! })
+                                        } else if (msg.kind == "poll") {
+                                            val pollLines = msg.text.split("\n")
+                                            val myVote = msg.reactions[me.uid]
+                                            val totalVotes = msg.reactions.values.count { it.startsWith("#") }
+                                            Text("\uD83D\uDCCA " + pollLines.first(), color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                                            pollLines.drop(1).forEachIndexed { i, option ->
+                                                val votes = msg.reactions.values.count { it == "#$i" }
+                                                val chosen = myVote == "#$i"
+                                                Row(
+                                                    Modifier.fillMaxWidth().padding(top = 6.dp).clip(RoundedCornerShape(10.dp))
+                                                        .background(Segment)
+                                                        .border(BorderStroke(1.dp, if (chosen) Yellow.copy(alpha = 0.5f) else Hairline), RoundedCornerShape(10.dp))
+                                                        .tap { voteOnPoll(msg, i) }.padding(horizontal = 10.dp, vertical = 8.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Text((if (chosen) "\u25CF " else "\u25CB ") + option, color = Color.White, fontSize = 15.sp, fontWeight = if (chosen) FontWeight.Bold else FontWeight.Normal, modifier = Modifier.weight(1f))
+                                                    Text("$votes", color = if (chosen) Yellow else Grey, fontSize = 14.sp)
+                                                }
+                                            }
+                                            Text("$totalVotes vote" + if (totalVotes == 1) "" else "s", color = Grey, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
+                                        } else if (msg.text.isNotEmpty()) {
+                                            val big = msg.kind == "text" && isStickerText(msg.text)
+                                            Text(msg.text, color = Color.White, fontSize = if (big) 44.sp else 16.sp, modifier = if (msg.kind == "photo") Modifier.padding(top = 6.dp, start = 6.dp, end = 6.dp) else Modifier)
+                                        }
+                                        if (waitingItems.any { it.chatId == chat.id && it.messageId == msg.id }) Text("\u23F3 Needs reply", color = Yellow, fontSize = 11.sp)
+                                        if (msg.id in starredIds) Text("★", color = Yellow, fontSize = 11.sp)
+                                        if (msg.edited) Text("edited", color = Grey, fontSize = 11.sp, modifier = Modifier.padding(top = 2.dp))
+                                    }
+                                }
+                                Row(Modifier.padding(top = 3.dp, start = 4.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    val sentAt = atMap[msg.id] ?: 0L
+                                    if (sentAt > 0L) Text(SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(sentAt)), color = Grey, fontSize = 10.sp)
+                                    if (mine) {
+                                        val state = tickState(chat, me.uid, sentAt, AppSettings.readReceipts(context))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            when (state) { 0 -> "\u25F7"; 1 -> "\u2713"; else -> "\u2713\u2713" },
+                                            color = if (state == 3) Yellow else Grey,
+                                            fontSize = 11.sp, fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                                if (msg.reactions.isNotEmpty() && msg.kind != "poll") {
+                                    Row(modifier = Modifier.padding(top = 3.dp, start = 4.dp, end = 4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        msg.reactions.values.groupingBy { it }.eachCount().forEach { (emoji, count) ->
+                                            Box(
+                                                Modifier
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(Segment)
+                                                    .border(BorderStroke(1.dp, Hairline), RoundedCornerShape(10.dp))
+                                                    .tap { toggleReaction(msg, emoji) }
+                                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                                            ) {
+                                                Text(if (count > 1) "$emoji $count" else emoji, color = Color.White, fontSize = 12.sp)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
-            items(shownMessages, key = { it.id }) { msg ->
-                val mine = msg.from == me.uid
-                val senderName = if (chat.group && !mine) chat.names[msg.from] ?: chat.usernames[msg.from] ?: "Member" else ""
-                val isHighlighted = highlightedMsgId == msg.id || selectedMsg?.id == msg.id
-                var entered by remember(msg.id) {
-                    mutableStateOf(!(firstScrollDone && msg.id == messages.lastOrNull()?.id && msg.id !in animatedIds))
-                }
-                LaunchedEffect(msg.id) { animatedIds.add(msg.id); entered = true }
 
-                AnimatedVisibility(
-                    visible = entered,
-                    enter = fadeIn(tween(180)) + slideInVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow)) { it / 3 }
-                ) {
-                    SwipeToQuoteRow(
-                        enabled = !blocked && memberOfChat,
-                        onSwipeAction = {
-                            val mode = if (mine) QuoteMode.THREAD else QuoteMode.QUOTE
-                            quotingDraft = buildQuoteRef(msg, mode)
-                            selectedMsg = null
-                        }
-                    ) { dragModifier ->
-                        Column(
-                            modifier = dragModifier.fillMaxWidth().animateContentSize(tween(180)),
-                            horizontalAlignment = if (mine) Alignment.End else Alignment.Start
-                        ) {
-                            if (senderName.isNotEmpty()) Text(senderName, color = Grey, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp))
-                            val bubble = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp, bottomEnd = if (mine) 4.dp else 22.dp, bottomStart = if (mine) 22.dp else 4.dp)
-                            Box(
-                                modifier = Modifier
-                                    .widthIn(max = 284.dp)
-                                    .clip(bubble)
-                                    .background(
-                                        when {
-                                            isHighlighted -> Yellow.copy(alpha = 0.22f)
-                                            mine -> Color(0xFF1A1A1E)
-                                            else -> Card
-                                        }
-                                    )
-                                    .border(
-                                        1.dp,
-                                        when {
-                                            isHighlighted -> Yellow
-                                            mine -> Yellow.copy(alpha = 0.42f)
-                                            else -> Hairline
-                                        },
-                                        bubble
-                                    )
-                                    .combinedClickable(
-                                        onClick = { val bytes = msg.mediaBytes; if (msg.kind == "audio") playAudio(msg) else if (msg.kind == "document") openDocument(msg) else if (msg.kind == "video") {
-                                            val info = VideoInfo.from(msg.mediaBytes)
-                                            if (info != null) {
-                                                val saved = Videos.file(context, info)
-                                                if (saved.exists()) { playingVideo = saved } else { Videos.download(context, chat.id, me.uid, info) }
-                                            }
-                                        } else if (msg.kind == "photo" && bytes != null) viewingPhoto = bytes else if (isViewOnce(msg.kind) && !mine) {
-                                            scope.launch {
-                                                try {
-                                                    val picture = openViewOnce(chat.id, msg.id, me.uid)
-                                                    if (picture == null) status = "This was already opened."
-                                                    else if (msg.kind == "once_audio") { stopPlayback(); playingOnce = picture }
-                                                    else viewingOnce = picture
-                                                } catch (_: Exception) {
-                                                    status = "Connect to the internet to open this."
-                                                }
-                                            }
-                                        } },
-                                        onLongClick = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); selectedMsg = msg }
-                                    )
-                                    .padding(if (msg.kind == "photo") 6.dp else 12.dp)
-                            ) {
-                                Column {
-                                    val quotedRef = quoteMap[msg.id]
-                                    if (quotedRef != null) {
-                                        val isCrossChat = quotedRef.sourceChatId.isNotBlank() && quotedRef.sourceChatId != chat.id
-                                        val quoted = if (!isCrossChat) messages.firstOrNull { it.id == quotedRef.messageId } else null
-                                        val author = quoted?.let(::nameOf) ?: quotedRef.fromName.ifBlank { "Member" }
-                                        val preview = quoted?.let(::snippetOf) ?: quotedRef.snippet.ifBlank { "Post unavailable" }
-                                        val headerLabel = if (isCrossChat && quotedRef.sourceChatTitle.isNotBlank()) {
-                                            "${quotedRef.mode.badge} · $author · ${quotedRef.sourceChatTitle}"
-                                        } else {
-                                            "${quotedRef.mode.badge} · $author"
-                                        }
-                                        Column(
-                                            Modifier
-                                                .fillMaxWidth()
-                                                .clip(RoundedCornerShape(14.dp))
-                                                .background(Black.copy(alpha = 0.45f))
-                                                .border(BorderStroke(1.dp, Hairline), RoundedCornerShape(14.dp))
-                                                .tap {
-                                                    if (isCrossChat) {
-                                                        jumpToSourceChat(quotedRef.sourceChatId, quotedRef.messageId)
-                                                    } else {
-                                                        val targetIndex = shownMessages.indexOfFirst { it.id == quotedRef.messageId }
-                                                        if (targetIndex >= 0) {
-                                                            highlightedMsgId = quotedRef.messageId
-                                                            scope.launch { listState.animateScrollToItem(targetIndex + 1) }
-                                                        } else if (pageSize != ALL_MESSAGES) {
-                                                            pendingJumpId = quotedRef.messageId
-                                                            pageSize = ALL_MESSAGES
-                                                        }
-                                                    }
-                                                }
-                                                .padding(horizontal = 10.dp, vertical = 7.dp)
-                                        ) {
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                                Box(
-                                                    Modifier
-                                                        .width(3.dp)
-                                                        .height(12.dp)
-                                                        .clip(RoundedCornerShape(2.dp))
-                                                        .background(if (isCrossChat || quotedRef.mode == QuoteMode.QUOTE) Yellow else Grey)
-                                                )
-                                                Spacer(Modifier.width(6.dp))
-                                                Text(headerLabel, color = Yellow, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                            }
-                                            Spacer(Modifier.height(3.dp))
-                                            Text(preview, color = Color.White.copy(alpha = 0.85f), fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                            if (isCrossChat && quotedRef.sourceChatTitle.isNotBlank()) {
-                                                Spacer(Modifier.height(4.dp))
-                                                Text("↗ Jump to ${quotedRef.sourceChatTitle}", color = Yellow, fontSize = 11.sp, fontWeight = FontWeight.Medium)
-                                            }
-                                        }
-                                        Spacer(Modifier.height(6.dp))
-                                    }
-                                    if (msg.kind == "photo" && msg.photo == null) Text("Photo could not open.", color = Grey, fontSize = 14.sp)
-                                    msg.photo?.let { bmp ->
-                                        Image(bitmap = bmp.asImageBitmap(), contentDescription = "Photo", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp).clip(RoundedCornerShape(14.dp)))
-                                    }
-                                    if (msg.kind == "audio") {
-                                        VoiceRow(playingMsgId == msg.id, voiceSpeed, { playAudio(msg) }) { voiceSpeed = if (voiceSpeed == 1f) 1.5f else if (voiceSpeed == 1.5f) 2f else 1f; player?.let { p -> runCatching { if (p.isPlaying) p.playbackParams = p.playbackParams.setSpeed(voiceSpeed) } } }
-                                    } else if (msg.kind == "capsule") {
-                                        val openAt = msg.mediaBytes?.let { String(it, Charsets.UTF_8).toLongOrNull() } ?: 0L
-                                        CapsuleBubble(msg.id, openAt, mine, me.uid, chat.id)
-                                    } else if (msg.kind == "video") {
-                                        VideoBubble(chat.id, me.uid, mine, remember(msg.id) { VideoInfo.from(msg.mediaBytes) })
-                                    } else if (msg.kind == "document" && bigFile(msg.mediaBytes) != null) {
-                                        BigFileBubble(chat.id, me.uid, mine, msg.text, remember(msg.id) { bigFile(msg.mediaBytes)!! })
-                                    } else if (msg.kind == "poll") {
-                                        val pollLines = msg.text.split("\n")
-                                        val myVote = msg.reactions[me.uid]
-                                        val totalVotes = msg.reactions.values.count { it.startsWith("#") }
-                                        Text("\uD83D\uDCCA " + pollLines.first(), color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                                        pollLines.drop(1).forEachIndexed { i, option ->
-                                            val votes = msg.reactions.values.count { it == "#$i" }
-                                            val chosen = myVote == "#$i"
-                                            Row(
-                                                Modifier.fillMaxWidth().padding(top = 6.dp).clip(RoundedCornerShape(10.dp))
-                                                    .background(Segment)
-                                                    .border(BorderStroke(1.dp, if (chosen) Yellow.copy(alpha = 0.5f) else Hairline), RoundedCornerShape(10.dp))
-                                                    .tap { voteOnPoll(msg, i) }.padding(horizontal = 10.dp, vertical = 8.dp),
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Text((if (chosen) "\u25CF " else "\u25CB ") + option, color = Color.White, fontSize = 15.sp, fontWeight = if (chosen) FontWeight.Bold else FontWeight.Normal, modifier = Modifier.weight(1f))
-                                                Text("$votes", color = if (chosen) Yellow else Grey, fontSize = 14.sp)
-                                            }
-                                        }
-                                        Text("$totalVotes vote" + if (totalVotes == 1) "" else "s", color = Grey, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
-                                    } else if (msg.text.isNotEmpty()) {
-                                        val big = msg.kind == "text" && isStickerText(msg.text)
-                                        Text(msg.text, color = Color.White, fontSize = if (big) 44.sp else 16.sp, modifier = if (msg.kind == "photo") Modifier.padding(top = 6.dp, start = 6.dp, end = 6.dp) else Modifier)
-                                    }
-                                    if (waitingItems.any { it.chatId == chat.id && it.messageId == msg.id }) Text("\u23F3 Needs reply", color = Yellow, fontSize = 11.sp)
-                                    if (msg.id in starredIds) Text("★", color = Yellow, fontSize = 11.sp)
-                                    if (msg.edited) Text("edited", color = Grey, fontSize = 11.sp, modifier = Modifier.padding(top = 2.dp))
-                                }
-                            }
-                            Row(Modifier.padding(top = 3.dp, start = 4.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                                val sentAt = atMap[msg.id] ?: 0L
-                                if (sentAt > 0L) Text(SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(sentAt)), color = Grey, fontSize = 10.sp)
-                                if (mine) {
-                                    val state = tickState(chat, me.uid, sentAt, AppSettings.readReceipts(context))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(
-                                        when (state) { 0 -> "\u25F7"; 1 -> "\u2713"; else -> "\u2713\u2713" },
-                                        color = if (state == 3) Yellow else Grey,
-                                        fontSize = 11.sp, fontWeight = FontWeight.Bold
-                                    )
-                                }
-                            }
-                            if (msg.reactions.isNotEmpty() && msg.kind != "poll") {
-                                Row(modifier = Modifier.padding(top = 3.dp, start = 4.dp, end = 4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    msg.reactions.values.groupingBy { it }.eachCount().forEach { (emoji, count) ->
-                                        Box(
-                                            Modifier
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .background(Segment)
-                                                .border(BorderStroke(1.dp, Hairline), RoundedCornerShape(10.dp))
-                                                .tap { toggleReaction(msg, emoji) }
-                                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                                        ) {
-                                            Text(if (count > 1) "$emoji $count" else emoji, color = Color.White, fontSize = 12.sp)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+            val showJump by remember {
+                derivedStateOf {
+                    val info = listState.layoutInfo
+                    val lastVisible = info.visibleItemsInfo.lastOrNull()
+                    lastVisible != null && (
+                        lastVisible.index < info.totalItemsCount - 1 ||
+                            lastVisible.offset + lastVisible.size - info.viewportEndOffset > 200
+                        )
                 }
+            }
+            LaunchedEffect(listState.canScrollForward, messages.lastOrNull()?.id) {
+                if (!listState.canScrollForward) seenLastId = messages.lastOrNull()?.id
+            }
+            val seenIdx = messages.indexOfLast { it.id == seenLastId }
+            val unseen = if (seenIdx < 0) 0 else messages.drop(seenIdx + 1).count { it.from != me.uid }
+
+            JumpToLatestButton(
+                visible = showJump && firstScrollDone && !searching,
+                unseen = unseen,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 10.dp)
+            ) {
+                scope.launch { listState.animateScrollToItem(messages.size) }
             }
         }
 
@@ -2940,5 +2977,57 @@ fun ChatScreen(
             )
         }
     }
+    }
+}
+
+/** Floating round button that takes the chat back to the newest message. */
+@Composable
+private fun JumpToLatestButton(
+    visible: Boolean,
+    unseen: Int,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    AnimatedVisibility(
+        visible = visible,
+        modifier = modifier,
+        enter = fadeIn(tween(160)) + scaleIn(spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium), initialScale = 0.6f),
+        exit = fadeOut(tween(120)) + scaleOut(tween(120), targetScale = 0.6f)
+    ) {
+        Box(Modifier.size(width = 48.dp, height = 50.dp)) {
+            Box(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .size(42.dp)
+                    .clip(CircleShape)
+                    .background(Black.copy(alpha = 0.82f))
+                    .border(1.dp, Yellow.copy(alpha = 0.35f), CircleShape)
+                    .tap(onClick),
+                contentAlignment = Alignment.Center
+            ) {
+                val tint = Yellow
+                Canvas(Modifier.size(18.dp)) {
+                    val w = size.width
+                    val h = size.height
+                    val line = 2.dp.toPx()
+                    drawLine(tint, Offset(w * 0.5f, h * 0.1f), Offset(w * 0.5f, h * 0.88f), line, StrokeCap.Round)
+                    drawLine(tint, Offset(w * 0.18f, h * 0.56f), Offset(w * 0.5f, h * 0.88f), line, StrokeCap.Round)
+                    drawLine(tint, Offset(w * 0.82f, h * 0.56f), Offset(w * 0.5f, h * 0.88f), line, StrokeCap.Round)
+                }
+            }
+            if (unseen > 0) {
+                Text(
+                    if (unseen > 99) "99+" else unseen.toString(),
+                    color = Black,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Yellow)
+                        .padding(horizontal = 6.dp, vertical = 1.dp)
+                )
+            }
+        }
     }
 }
